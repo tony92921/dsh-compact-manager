@@ -1,7 +1,7 @@
 {
   "name": "dsh-compact-manager",
-  "version": "1.0.0",
-  "description": "接管上下文压缩：手动与自动压缩均支持模型压缩和机械折页压缩。模型压缩支持备用模型兜底或直接使用备用模型；机械折页压缩速度快、不消耗 token、可溯洄，算法取自 dsh-ledger-compact。",
+  "version": "1.0.1",
+  "description": "接管上下文压缩：手动与自动压缩均支持模型压缩和机械折页压缩。模型压缩支持备用模型兜底或直接使用备用模型；机械折页压缩速度快、不消耗 token、原始事件按原序号留在只追加的会话日志里（按 seq 可回溯），算法取自 dsh-ledger-compact。",
   "license": "MIT",
   "author": "tony92921",
   "repository": {
@@ -30,7 +30,8 @@
     "ingress"
   ],
   "engines": {
-    "node": ">=24"
+    "node": ">=24",
+    "dsh": ">=0.2.0-rc.1 <0.2.1 || >=0.2.1-rc.1 <0.3.0-0"
   },
   "scripts": {
     "build": "node tools/build-client.mjs",
@@ -67,6 +68,39 @@
         "@deepseek-ai/dsh-client-runtime",
         "@deepseek-ai/dsh-client-ui-conversation",
         "@deepseek-ai/dsh-client-ui-settings"
+      ]
+    }
+  },
+  "dshGo": {
+    "v": 1,
+    "title": {
+      "zh": "压缩管理",
+      "en": "Compaction"
+    },
+    "icon": "archive",
+    "contributes": {
+      "composer.actions": [
+        {
+          "id": "compact",
+          "label": {
+            "zh": "压缩",
+            "en": "Compact"
+          },
+          "icon": "archive"
+        }
+      ],
+      "panels": [
+        {
+          "id": "compact-panel",
+          "title": {
+            "zh": "压缩上下文",
+            "en": "Compact context"
+          },
+          "icon": "archive",
+          "placement": [
+            "session.tab"
+          ]
+        }
       ]
     }
   },

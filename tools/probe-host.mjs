@@ -36,6 +36,15 @@ const provided = new Map();
 const commands = [];
 const routes = [];
 const typert = [];
+/**
+ * `ctx.inject(names, cb)` is how an optional dependency is composed: Cordis runs
+ * `cb` with the same ctx once every named service exists, and never otherwise.
+ *
+ * The stub records the request and does not call back. This probe asserts what the
+ * plugin registers unconditionally; the dsh-go half is exercised by
+ * test/native.test.js, which drives the bridge directly against a fake service.
+ */
+const injected = [];
 let settingsWrites = [];
 let configured;
 
@@ -53,6 +62,10 @@ const ctx = {
   },
   get(name) {
     return undefined;
+  },
+  inject(names, callback) {
+    injected.push({ names, callback });
+    return () => {};
   },
   provide(name, value) {
     provided.set(name, value);

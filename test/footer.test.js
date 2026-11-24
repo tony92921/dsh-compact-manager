@@ -247,6 +247,34 @@ test("the fold button stays available with no model configured", () => {
   assert.deepEqual(footer.posted, ["mechanical"]);
 });
 
+test("the fold button carries no running marker while the model is the job", () => {
+  // The shimmer is driven by the footer's phase attribute, which says nothing
+  // about *which* button is working — the vendored rule lights up every
+  // `.dsh-cs-compact` inside it, and the fold button has that class. The marker
+  // below is what lets the stylesheet tell the two apart.
+  const { module, harness } = loadModule();
+  const foldFor = (job) => {
+    const footer = mountFooter({ module, harness, state: { ...baseState, job: { failures: 0, ...job } } });
+    return footer.buttons[1];
+  };
+  assert.equal(foldFor({ phase: "running", message: "正在压缩上下文…" }).props["data-fold"], undefined,
+    "a model compaction must not mark the fold button as running");
+  assert.equal(foldFor({ phase: "running", message: "正在分块压缩 2/5…", completed: 2, total: 5 }).props["data-fold"], undefined,
+    "not during chunking either");
+  assert.equal(foldFor({ phase: "running", message: "正在机械折页…" }).props["data-fold"], "1",
+    "a fold marks itself as the running button");
+});
+
+test("the stylesheet stops the fold button from sweeping while the model runs", () => {
+  // Guarding the CSS rather than the element: this was a cascade bug, and the
+  // override must come after the vendored rule to win.
+  const vendored = bundle.indexOf(".dsh-cs-content:is([data-phase=sending],[data-phase=queued],[data-phase=running]) .dsh-cs-compact:before");
+  assert.ok(vendored > 0, "the vendored running rule must still be present");
+  const override = bundle.indexOf(".dsh-cs-ledger:before{animation:none!important;opacity:0!important}");
+  assert.ok(override > 0, "the fold button must opt out of the sweep");
+  assert.ok(override > vendored, "the override has to follow the rule it overrides");
+});
+
 test("both manual buttons are disabled while a job runs, and cancel stays live", () => {
   const { module, harness } = loadModule();
   const footer = mountFooter({
@@ -264,3 +292,52 @@ test("both manual buttons are disabled while a job runs, and cancel stays live",
   assert.ok(cancel, "a running job must offer 取消");
   assert.equal(cancel.props.disabled, false, "cancel must stay available while running");
 });
+
+test("the fold shows no rotating waiting copy, the model path does", () => {
+  // The phrases narrate a model call that takes minutes. A fold is a local
+  // rewrite with no stages, so cycling them over it promises progress that is
+  // not happening. Both states carry phase "running", which is why the copy is
+  // keyed on the message rather than the phase.
+  const { module, harness } = loadModule();
+  const copyIn = (job) => {
+    const footer = mountFooter({ module, harness, state: { ...baseState, job: { failures: 0, ...job } } });
+    // WaitingCopy is an unrendered element here, so match the component itself.
+    return find(
+      module.CompactFooter({ state: { ...baseState, job: { failures: 0, ...job } }, sending: false, error: "", act: () => {} }),
+      (node) => typeof node.type === "function" && node.type.name === "WaitingCopy"
+    ) !== undefined;
+  };
+  assert.equal(copyIn({ phase: "running", message: "正在机械折页…" }), false, "a fold has no stages to narrate");
+  assert.equal(copyIn({ phase: "running", message: "正在压缩上下文…" }), true, "the model path keeps the copy");
+  assert.equal(copyIn({ phase: "running", message: "正在合并摘要…" }), true, "the merge stage keeps the copy");
+});
+
+test("chunk progress draws a bar, and single-chunk jobs do not", () => {
+  // The Host reports completed/total only while chunking or merging. A one-chunk
+  // compaction has nothing to count, so a bar there would sit at 0% for the whole
+  // call and read as a stall.
+  const { module, harness } = loadModule();
+  const barFor = (job) => {
+    const tree = module.CompactFooter({
+      state: { ...baseState, job: { failures: 0, ...job } },
+      sending: false,
+      error: "",
+      act: () => {}
+    });
+    return find(tree, (node) => node.props?.className === "dsh-cs-bar");
+  };
+
+  const chunked = barFor({ phase: "running", message: "正在分块压缩 2/5…", completed: 2, total: 5 });
+  assert.ok(chunked, "a chunked compaction must draw the bar");
+  assert.equal(chunked.props.style["--dsh-cs-fill"], "40%", "2 of 5 is 40%");
+
+  const merged = barFor({ phase: "running", message: "正在合并摘要…", completed: 5, total: 6 });
+  assert.ok(merged, "the merge stage keeps counting");
+  assert.equal(merged.props.style["--dsh-cs-fill"], "83%", "5 of 6 rounds to 83%");
+
+  assert.equal(barFor({ phase: "running", message: "正在压缩上下文…", completed: 0, total: 1 }), undefined,
+    "a single-chunk job must not show a bar");
+  assert.equal(barFor({ phase: "running", message: "正在机械折页…" }), undefined, "a fold has no progress");
+  assert.equal(barFor({ phase: "idle", message: "" }), undefined, "an idle footer has no bar");
+});
+

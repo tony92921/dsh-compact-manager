@@ -66,7 +66,7 @@ const anchor = `  const active = new Set();
 swap(anchor, `  /**
    * Run one compaction and turn the outcome into text.
    *
-   * Shared by the \`/fast-compact\` command and the native (dsh-go) buttons: both
+   * Shared by the \`/compact-manager\` command and the native (dsh-go) buttons: both
    * need the same engine choice, the same maintenance turn and the same summary
    * line, and a second copy would drift the moment either path gained a case.
    * Returns \`{ kind, text }\` rather than throwing for anything the user caused.

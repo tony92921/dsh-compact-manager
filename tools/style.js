@@ -26,6 +26,27 @@ export const LEDGER_CSS = [
   // The footer is a column of buttons; the second one must not stretch under the
   // status rows that follow it.
   ".dsh-cs-content>.dsh-cs-ledger{align-self:stretch}",
+  // The vendored sheet animates every `.dsh-cs-compact` inside a running footer,
+  // and the fold button carries that class too — so a model compaction used to
+  // set the unused fold button shimmering as if it were the one working. The
+  // shimmer belongs to whichever button is actually running: the model one, or
+  // the fold button when the fold itself is the job.
+  ".dsh-cs-ledger:before{animation:none!important;opacity:0!important}",
+  ".dsh-cs-content [data-phase] .dsh-cs-ledger:before{animation:none!important;opacity:0!important}",
+  // Nothing arrives while a fold runs, but the button is still the active one:
+  // it gets a steady tint instead of a sweep that would imply unknown progress.
+  ".dsh-cs-content[data-phase=running] .dsh-cs-ledger[data-fold='1']:before{opacity:1!important;animation:none!important;transform:none;background:color-mix(in srgb,currentColor 10%,transparent)}",
+
+  // --- progress bar on the model button -------------------------------------
+  // Sits on the button's own bottom edge, behind the label, so the count and the
+  // bar read as one object. The shimmer sweep that runs while a job is active
+  // stays above it. `--dsh-cs-fill` is set inline from the Host's completed/total,
+  // which is the only progress number the checkpoints actually produce.
+  ".dsh-cs-bar{pointer-events:none;position:absolute;left:0;right:0;bottom:0;height:2px;z-index:0;background:color-mix(in srgb,currentColor 14%,transparent)}",
+  ".dsh-cs-bar:after{content:\"\";position:absolute;inset:0;width:var(--dsh-cs-fill,0%);background:currentColor;transition:width .35s ease-out}",
+  // Without a bar the font weight jump to the count would shift the centred label;
+  // tabular figures keep the two numbers from re-centring on every tick.
+  ".dsh-cs-compact[data-progress='1'] .dsh-cs-progress{font-variant-numeric:tabular-nums}",
 
   // --- settings page --------------------------------------------------------
   ".dsh-ledger-root{box-sizing:border-box;color:var(--dsw-alias-label-primary);font-size:13px;line-height:1.45;max-width:640px;flex-direction:column;display:flex;gap:10px}",

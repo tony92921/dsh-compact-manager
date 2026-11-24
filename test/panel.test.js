@@ -495,7 +495,7 @@ test("the fold tab is gone, and its contents survived the move", async () => {
   // a fold but sat between the live counters and the commands, where it read as
   // stale data. Only the real counts belong on this tab now.
   assert.ok(!panel.text.includes("折页卡示例"), "the card sample was removed");
-  assert.match(panel.text, /\/fast-compact \[ledger\|saviour\|auto\]/, "the command hint stays");
+  assert.match(panel.text, /\/compact-manager \[ledger\|saviour\|auto\]/, "the command hint stays");
 });
 
 test("the 自动压缩 tab shows the resolved trigger from the Host", async () => {

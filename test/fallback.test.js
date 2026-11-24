@@ -187,7 +187,7 @@ test("an active route lease pins the target and forbids the fallback", () => {
 });
 
 test("the caller's chosen target stays first when it differs from the configured one", () => {
-  // `/fast-compact current` compacts with the conversation model for one run.
+  // `/compact-manager current` compacts with the conversation model for one run.
   const { controller } = makeController({ provider: "p", model: "m1", fallbackProvider: "q", fallbackModel: "m2" }, {});
   const candidates = controller.targetCandidates({ provider: "conv", model: "chat" }, undefined);
   assert.deepEqual(candidates.map((t) => t.model), ["chat", "m1", "m2"],

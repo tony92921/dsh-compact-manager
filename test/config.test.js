@@ -46,7 +46,7 @@ test("replaceDefault is the hard override for every manual path", () => {
 });
 
 test("a command-line engine beats the stored setting and replaceDefault", () => {
-  // `/fast-compact saviour` is an explicit, one-run request; honouring it is what
+  // `/compact-manager saviour` is an explicit, one-run request; honouring it is what
   // makes the command a way out of a stuck configuration.
   assert.equal(chooseFor({ ...base(), replaceDefault: true, engine: "ledger" }, "saviour"), "saviour");
   assert.equal(chooseFor({ ...base(), engine: "saviour" }, "ledger"), "ledger");

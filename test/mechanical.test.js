@@ -170,6 +170,60 @@ function makeController(settingsOverride = {}) {
   return { controller, agent, session, meter, engine, config: live };
 }
 
+/**
+ * A controller whose context can resolve the agent by session id.
+ *
+ * `requestAndWait` is the seam the commands use: it has to look the agent up
+ * from an id, queue through `request()`, and then report the outcome of *that*
+ * run. The plain fixture has no agent registry, so this adds the one lookup and
+ * nothing else.
+ */
+function makeRequestable(settingsOverride = {}) {
+  const base = makeController(settingsOverride);
+  const agents = [base.agent];
+  base.agent.session.id ??= "s1";
+  base.controller.ctx.agents = {
+    get: (id) => agents.find((agent) => agent.session.id === id),
+    list: () => agents
+  };
+  return { ...base, agents };
+}
+
+test("a command run reports the outcome of the fold it queued", async () => {
+  // `/compact ledger` and the second button must reach the same code: the
+  // command path is `requestAndWait` -> `request` -> `runIdle` -> `runPending`
+  // -> `mechanical`, so a passing result here proves the command really ran the
+  // button's fold rather than a parallel copy of it.
+  resetFoldStats();
+  const { controller, agent, session } = makeRequestable();
+  const outcome = await controller.requestAndWait(agent.session.id, "mechanical", undefined, "cmd-1");
+  assert.equal(outcome.queued, undefined, "an idle agent must run immediately, not queue");
+  assert.ok(outcome.result, "the fold must produce a result");
+  assert.equal(session.log.filter((event) => event.type === "compaction/start").length, 1);
+  assert.ok(session.log.some((event) => event.type === "compaction/summary"));
+});
+
+test("a command queued behind a busy agent reports queued, not a result", async () => {
+  // Claiming success here would describe a compaction that has not run yet: the
+  // work starts at the next step boundary, which is the point of sharing the
+  // button's queue instead of owning the maintenance window.
+  const { controller, agent } = makeRequestable();
+  agent.status = "running";
+  const outcome = await controller.requestAndWait(agent.session.id, "mechanical", undefined, "cmd-2");
+  assert.equal(outcome.queued, true);
+  assert.equal(outcome.result, undefined, "nothing has run yet");
+});
+
+test("an engine argument overrides the setting for that run only", async () => {
+  // `/compact ledger` must fold even with `engine: saviour` configured, and the
+  // setting must survive so the next click still follows the pane.
+  const { controller, agent } = makeRequestable({ engine: "saviour", provider: "p", model: "m" });
+  const before = controller.settings.get().engine;
+  await controller.requestAndWait(agent.session.id, "mechanical", "ledger", "cmd-3");
+  assert.equal(controller.settings.get().engine, before, "the override must not be persisted");
+  assert.equal(controller.chooseFor(controller.settings.get(), "ledger"), "ledger");
+});
+
 test("the mechanical fold writes the same marker triple as the model path", async () => {
   resetFoldStats();
   const { controller, agent, session } = makeController();

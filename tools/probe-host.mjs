@@ -127,10 +127,10 @@ const ctx = {
 module.apply(ctx, config);
 
 // --- what apply must have registered ---------------------------------------
-assert.deepEqual(commands.map((row) => row.name), ["fast-compact"],
+assert.deepEqual(commands.map((row) => row.name), ["compact-manager"],
   "exactly one command: the fold inspector was removed as redundant with the card");
 assert.equal(typeof commands[0].handler, "function");
-assert.match(commands[0].description, /fast-compact/);
+assert.match(commands[0].description, /compact-manager/);
 
 const http = routes.find((row) => row.path === "/api/dsh-compact-manager/v1");
 assert.ok(http, "the browser half's HTTP route must be registered");

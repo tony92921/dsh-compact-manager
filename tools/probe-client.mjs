@@ -136,16 +136,46 @@ module.apply(ctx);
 const slots = registrations.filter((row) => row.via === "register");
 const names = slots.map((row) => row.name).sort();
 
-assert.deepEqual(names, ["conversation.input.right", "settings.section"],
-  "the merged client registers the popup and one settings page — nothing in the composer bar");
+assert.deepEqual(names, ["conversation.input.right", "plugins.detail.section"],
+  "the merged client registers the popup and one plugin-detail page — nothing in the composer bar");
 assert.ok(registrations.some((row) => row.via === "inject" && row.name === "conversation.input.right"));
 assert.ok(!registrations.some((row) => row.name === "conversation.input.left"),
   "the composer bolt was removed; nothing may claim its slot");
 assert.ok(registrations.every((row) => row.via !== "register" || typeof row.component === "function"));
+assert.ok(!slots.some((row) => row.name === "settings.section"),
+  "the settings pane moved to the plugin detail page; the old slot must stay unclaimed");
 
-const settings = slots.find((row) => row.name === "settings.section");
+const settings = slots.find((row) => row.name === "plugins.detail.section");
 assert.equal(settings.id, "compact-manager");
 assert.equal(settings.order, 18);
+
+// The detail slot renders on every plugin's page, at all three tiers, so the
+// component has to decide for itself whether the form belongs there. A wrong
+// answer puts a compaction panel on unrelated plugins; a throw unmounts the page
+// it was decorating. The `bundle` tier is the one the desktop app shows first.
+{
+  const render = (subject) => settings.component({ subject });
+
+  assert.ok(render({ kind: "bundle", pkg: { name: "dsh-compact-manager" } }),
+    "our own package page must render the form");
+  assert.equal(render({ kind: "bundle", pkg: { name: "someone-else" } }), null,
+    "another package's page must render nothing");
+
+  const ourRow = { kind: "row", pkg: { name: "pkg" }, row: { moduleName: "dsh-compact-manager" } };
+  assert.ok(render(ourRow), "our own plugin row must render the form");
+  assert.equal(render({ kind: "row", pkg: { name: "pkg" }, row: { moduleName: "someone-else" } }), null);
+
+  assert.ok(render({ kind: "item", id: "dsh-compact-manager" }),
+    "an official-style card carrying our id must render too");
+  assert.equal(render({ kind: "item", id: "someone-else" }), null);
+
+  // Shapes the Host might hand over without warning: none may throw.
+  assert.equal(render(undefined), null);
+  assert.equal(render({}), null);
+  assert.equal(render({ kind: "bundle" }), null);
+  assert.equal(render({ kind: "row" }), null);
+  assert.equal(render({ kind: "item" }), null);
+}
 
 // Both manual actions must be reachable from the popup component, not just one.
 const popupSource = module.PopupBridge.toString();

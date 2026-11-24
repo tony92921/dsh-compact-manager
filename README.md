@@ -14,7 +14,7 @@
 
 **压缩引擎**决定谁来做压缩，两个手动按钮与 `/compact` 都跟随它：
 
-| 引擎 | 自动压力/溢出压缩 | 手动按钮、`/compact`、`/fast-compact` |
+| 引擎 | 自动压力/溢出压缩 | 手动按钮、`/compact`、`/compact-manager` |
 |---|---|---|
 | 机械 | 机械折页 | 机械折页 |
 | 模型 | 按**压缩方式** | 备用模型 1，失败切备用模型 2 |
@@ -182,10 +182,10 @@ surface op 形状和相同的稳定性检查。区别只在摘要器：`foldSumm
 ## 命令
 
 ```
-/fast-compact              # 按 engine 设置折一次
-/fast-compact ledger       # 强制机械折页（不调模型）
-/fast-compact saviour      # 交给压缩模型
-/fast-compact status       # 当前设置与可用性
+/compact-manager              # 按 engine 设置折一次
+/compact-manager ledger       # 强制机械折页（不调模型）
+/compact-manager saviour      # 交给压缩模型
+/compact-manager status       # 当前设置与可用性
 ```
 
 ### 折页不可展开，但原文没丢

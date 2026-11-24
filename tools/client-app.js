@@ -216,6 +216,10 @@ function CompactFooter({ state, sending, error, act }) {
   const stage = job?.message.includes("合并摘要") ? "merge" : "compress";
   const mechanical = typeof job?.message === "string" && job.message.includes("折页");
   const engine = state?.engine;
+  // The rotating waiting copy narrates a model call. A fold is a local rewrite
+  // with no stages to report, so cycling phrases over it would promise progress
+  // that is not happening; it keeps the static label and the shimmer only.
+  const animating = running && !mechanical;
   const label = sending
     ? "正在提交"
     : job?.phase === "queued"
@@ -227,8 +231,8 @@ function CompactFooter({ state, sending, error, act }) {
         : "手动模型压缩";
   const progress = !sending && job?.phase === "running" && Number.isInteger(job.completed) && Number.isInteger(job.total)
     && job.total > 1 && job.completed >= 0 && job.completed <= job.total
-    ? `${job.completed}/${job.total}`
-    : "";
+    ? { done: job.completed, total: job.total }
+    : null;
   const noModel = state && !state.config?.model;
 
   // The fold discards detail irreversibly, so it can require a second click. The
@@ -260,16 +264,22 @@ function CompactFooter({ state, sending, error, act }) {
     h("button", {
       className: "dsh-cs-button dsh-cs-primary dsh-cs-compact",
       type: "button",
-      "aria-label": progress ? `${label} ${progress}` : label,
+      "aria-label": progress ? `${label} ${progress.done}/${progress.total}` : label,
       disabled: sending || !state?.available || active,
+      "data-progress": progress ? "1" : undefined,
       onClick: () => void act("configured")
     },
+      progress ? h("span", {
+        className: "dsh-cs-bar",
+        "aria-hidden": "true",
+        style: { "--dsh-cs-fill": `${Math.round((progress.done / progress.total) * 100)}%` }
+      }) : null,
       h("span", { className: "dsh-cs-button-status", "aria-hidden": "true" },
-        running ? h(WaitingCopy, { key: stage, stage }) : h("span", { className: "dsh-cs-label" }, label + (busy ? "…" : "")),
-        progress ? h("span", { className: "dsh-cs-progress" }, " " + progress) : null
+        animating ? h(WaitingCopy, { key: stage, stage }) : h("span", { className: "dsh-cs-label" }, label + (busy ? "…" : "")),
+        progress ? h("span", { className: "dsh-cs-progress" }, ` ${progress.done}/${progress.total}`) : null
       ),
       h("span", { className: "dsh-cs-sr-status", role: "status", "aria-live": "polite", "aria-atomic": "true" },
-        label + (progress ? ` ${progress}` : ""))
+        label + (progress ? ` ${progress.done}/${progress.total}` : ""))
     ),
     // Second manual action: local mechanical fold. It is deliberately available
     // even when no model is configured, because that is exactly the case where a
@@ -280,6 +290,9 @@ function CompactFooter({ state, sending, error, act }) {
       "aria-label": foldLabel,
       disabled: sending || active,
       "data-armed": armed ? "1" : undefined,
+      // Marks this button as the job that is running, so the stylesheet can tint
+      // it without also lighting up the model button.
+      "data-fold": mechanical && job?.phase === "running" ? "1" : undefined,
       title: armed
         ? "再点一次把旧历史换成短卡，不可恢复"
         : "机械折页：把旧历史换成短卡，不调模型，不花 token" + (confirmFold ? "（需再点一次确认）" : ""),
@@ -906,7 +919,7 @@ function SettingsPanel() {
     // The fold-card sample used to sit here, left over from the fold tab that was
     // removed. It was reference material rather than a reading, so it went with
     // that tab: what remains on this tab is the live counters and the commands.
-    h("p", { className: "dsh-ledger-muted" }, "命令：/fast-compact [ledger|saviour|auto] · /fast-compact status")
+    h("p", { className: "dsh-ledger-muted" }, "命令：/compact-manager [ledger|saviour|auto] · /compact-manager status")
   );
 
 
@@ -1008,7 +1021,7 @@ function NumberField({ icon, label, hint, value, disabled, options, onCommit }) 
  *   机械 → replaceDefault: true   engine: "auto"
  *   模型 → replaceDefault: false  engine: "saviour"
  *
- * `auto` stays reachable through the command line (`/fast-compact auto`) and as
+ * `auto` stays reachable through the command line (`/compact-manager auto`) and as
  * the stored default for configs that never touched this row; it is not offered
  * as a button, because "auto" is a rule about the *other* settings, not a third
  * strategy. Neither branch depends on `ENGINES` order.
@@ -1180,7 +1193,7 @@ function TriggerPane({ config, patch, saving, preview, previewBusy, loadPreview,
         : null
     ),
 
-    h("p", { className: "dsh-ledger-muted" }, "命令：/fast-compact status 会打印当前生效的触发点。"),
+    h("p", { className: "dsh-ledger-muted" }, "命令：/compact-manager status 会打印当前生效的触发点。"),
   );
 }
 
@@ -1264,7 +1277,7 @@ function DiagGroups({ health }) {
         h(DiagCell, {
           label: "手动折页",
           value: String(mechanical.manual ?? 0),
-          title: "你点「手动机械压缩」的次数，或 /fast-compact ledger。把旧历史换成短卡。"
+          title: "你点「手动机械压缩」的次数，或 /compact-manager ledger。把旧历史换成短卡。"
         }),
         h(DiagCell, {
           label: "接管折页",
@@ -1485,6 +1498,29 @@ function isOwnNavRow(button) {
 }
 
 /**
+ * Whether a plugin-detail slot subject names this plugin.
+ *
+ * The slot is rendered on all three tiers of the plugin manager, and each hands
+ * over a different subject shape:
+ *
+ * - `{ kind: "bundle", pkg }`  — a package's own page, the tier the desktop app
+ *   opens for an installed plugin; identified by `pkg.name`.
+ * - `{ kind: "row", pkg, row }` — one component row inside a package page, or a
+ *   profile entry; identified by `row.moduleName`.
+ * - `{ kind: "item", id }`      — an official plugin's card; identified by `id`.
+ *
+ * Anything else (an unknown shape, a Host that renames the fields) renders
+ * nothing rather than throwing: a throw here unmounts the whole detail page.
+ */
+function ownsSubject(subject) {
+  if (!subject || typeof subject !== "object") return false;
+  if (subject.kind === "bundle") return subject.pkg?.name === PACKAGE;
+  if (subject.kind === "row") return subject.row?.moduleName === PACKAGE;
+  if (subject.kind === "item") return subject.id === PACKAGE;
+  return false;
+}
+
+/**
  * Mark or unmark one nav button.
  * @returns whether the DOM actually changed, so the paint loop can stay quiet.
  */
@@ -1569,12 +1605,28 @@ function apply(ctx) {
     inject: (sessionId) => ({ sessionId })
   }, PopupBridge));
 
-  ctx.slots.inject("settings.section", () => ctx.slots.register({
-    name: "settings.section",
+  // The settings pane is disabled: the same form now renders inside the plugin's
+  // own detail page (see `plugins.detail.section` below), which is where a user
+  // looks when a plugin misbehaves. Kept as a comment rather than deleted so the
+  // section can be restored by uncommenting one block.
+  //
+  // ctx.slots.inject("settings.section", () => ctx.slots.register({
+  //   name: "settings.section",
+  //   id: "compact-manager",
+  //   order: 18,
+  //   label: () => "压缩管理"
+  // }, () => h(SectionBoundary, null, h(SettingsPanel))));
+
+  // The plugin detail page. `plugins.detail.section` is a root-scoped list slot
+  // that the plugin manager renders with `{ subject }`, where `subject.kind` is
+  // `"item"` for an official card and `"row"` for a profile entry like this one.
+  // The form only appears on this plugin's own pages: rendering it everywhere
+  // would put a compaction panel on every unrelated plugin's page.
+  ctx.slots.inject("plugins.detail.section", () => ctx.slots.register({
+    name: "plugins.detail.section",
     id: "compact-manager",
-    order: 18,
-    label: () => "压缩管理"
-  }, () => h(SectionBoundary, null, h(SettingsPanel))));
+    order: 18
+  }, (props) => (ownsSubject(props?.subject) ? h(SectionBoundary, null, h(SettingsPanel)) : null)));
 }
 
 exports.PopupBridge = PopupBridge;

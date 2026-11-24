@@ -26,7 +26,7 @@
     "cordis",
     "compaction",
     "context",
-    "fast-compact",
+    "compact-manager",
     "ingress"
   ],
   "engines": {

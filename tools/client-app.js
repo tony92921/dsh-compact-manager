@@ -1605,28 +1605,25 @@ function apply(ctx) {
     inject: (sessionId) => ({ sessionId })
   }, PopupBridge));
 
-  // The settings pane is disabled: the same form now renders inside the plugin's
-  // own detail page (see `plugins.detail.section` below), which is where a user
-  // looks when a plugin misbehaves. Kept as a comment rather than deleted so the
-  // section can be restored by uncommenting one block.
-  //
-  // ctx.slots.inject("settings.section", () => ctx.slots.register({
-  //   name: "settings.section",
-  //   id: "compact-manager",
-  //   order: 18,
-  //   label: () => "压缩管理"
-  // }, () => h(SectionBoundary, null, h(SettingsPanel))));
-
-  // The plugin detail page. `plugins.detail.section` is a root-scoped list slot
-  // that the plugin manager renders with `{ subject }`, where `subject.kind` is
-  // `"item"` for an official card and `"row"` for a profile entry like this one.
-  // The form only appears on this plugin's own pages: rendering it everywhere
-  // would put a compaction panel on every unrelated plugin's page.
-  ctx.slots.inject("plugins.detail.section", () => ctx.slots.register({
-    name: "plugins.detail.section",
+  // The settings pane owns the form. `label` is what the settings nav shows, and
+  // `SectionBoundary` keeps a render-time throw from unmounting the whole dialog.
+  ctx.slots.inject("settings.section", () => ctx.slots.register({
+    name: "settings.section",
     id: "compact-manager",
-    order: 18
-  }, (props) => (ownsSubject(props?.subject) ? h(SectionBoundary, null, h(SettingsPanel)) : null)));
+    order: 18,
+    label: () => "压缩管理"
+  }, () => h(SectionBoundary, null, h(SettingsPanel))));
+
+  // The plugin detail page alternative, disabled: the same form used to render
+  // inside the plugin's own detail page. Kept as a comment rather than deleted so
+  // moving it back is one uncomment. `ownsSubject` below is kept for the same
+  // reason — it is only needed by this registration.
+  //
+  // ctx.slots.inject("plugins.detail.section", () => ctx.slots.register({
+  //   name: "plugins.detail.section",
+  //   id: "compact-manager",
+  //   order: 18
+  // }, (props) => (ownsSubject(props?.subject) ? h(SectionBoundary, null, h(SettingsPanel)) : null)));
 }
 
 exports.PopupBridge = PopupBridge;

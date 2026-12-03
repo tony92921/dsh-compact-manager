@@ -86,6 +86,16 @@ function allDeclaredNames(text) {
       if (/^[A-Za-z_$][\w$]*$/.test(name)) names.add(name);
     }
   }
+  // Declared functions and methods: their parameter list binds names too. Without
+  // this a parameter used as a value (`snapshot()` where `snapshot` is the
+  // parameter) reads as an unbound identifier, because only arrow parameters were
+  // collected above.
+  for (const match of text.matchAll(/(?:function\s+\w+|^[ \t]*(?:async[ \t]+)?[A-Za-z_$][\w$]*)[ \t]*\(([^()]*)\)[ \t]*\{/gm)) {
+    for (const part of match[1].split(",")) {
+      const name = part.trim().split("=")[0].trim();
+      if (/^[A-Za-z_$][\w$]*$/.test(name)) names.add(name);
+    }
+  }
   for (const match of text.matchAll(/(?:^|[\s({,;])([A-Za-z_$][\w$]*)\s*=>/gm)) names.add(match[1]);
   // Object-literal method shorthands: `name(args) {` and `async name(args) {`.
   for (const match of text.matchAll(/(?:^|[\s{,])(?:async\s+)?([A-Za-z_$][\w$]*)\s*\([^()]*\)\s*\{/g)) names.add(match[1]);

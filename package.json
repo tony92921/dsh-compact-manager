@@ -1,6 +1,6 @@
 {
   "name": "dsh-compact-manager",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "description": "接管上下文压缩：手动与自动压缩均支持模型压缩和机械折页压缩。模型压缩支持备用模型兜底或直接使用备用模型；机械折页压缩速度快、不消耗 token、原始事件按原序号留在只追加的会话日志里（按 seq 可回溯），算法取自 dsh-ledger-compact。",
   "license": "MIT",
   "author": "tony92921",

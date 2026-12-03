@@ -399,6 +399,56 @@ test("model savings accumulate across runs while the last-run pair does not", ()
   assert.equal(stats.lastModelAfter, 30000);
 });
 
+test("model compactions split by what triggered them, and the total still adds up", () => {
+  resetFoldStats();
+  noteModel(100000, 40000, "manual");
+  noteModel(80000, 30000, "auto");
+  noteModel(60000, 20000, "auto");
+  const stats = hookStats();
+  // The split answers the two questions the total could not: whether the threshold
+  // ever fired on its own, and how much of the spend was the user clicking.
+  assert.equal(stats.modelAuto, 2);
+  assert.equal(stats.modelManual, 1);
+  assert.equal(stats.modelCompactions, 3, "the total must equal the two buckets");
+  assert.equal(
+    stats.modelAuto + stats.modelManual,
+    stats.modelCompactions,
+    "a run counted in neither bucket would silently vanish from the pane"
+  );
+});
+
+test("a run with no known origin counts in the total only", () => {
+  resetFoldStats();
+  noteModel(1000, 500);
+  const stats = hookStats();
+  assert.equal(stats.modelCompactions, 1, "an unlabelled run is still a run");
+  assert.equal(stats.modelAuto, 0, "guessing 'auto' would overstate the automatic path");
+  assert.equal(stats.modelManual, 0, "guessing 'manual' would blame the user for it");
+});
+
+test("a fold records the span of the most recent one", () => {
+  resetFoldStats();
+  noteFold("manual", { beforeTokens: 200000, afterTokens: 30000 });
+  const stats = hookStats();
+  assert.equal(stats.mechanicalFolds, 1);
+  assert.equal(stats.lastFoldBefore, 200000);
+  assert.equal(stats.lastFoldAfter, 30000);
+  assert.ok(stats.lastFoldAt > 0, "the row shows a time, so one must be recorded");
+});
+
+test("a fold reported without numbers keeps the previous last-run reading", () => {
+  resetFoldStats();
+  noteFold("manual", { beforeTokens: 100000, afterTokens: 20000 });
+  // `replaced` is the other bucket on purpose, so assert on it rather than on the
+  // manual count — the point of this test is the last-run row, not the split.
+  noteFold("replaced");
+  const stats = hookStats();
+  assert.equal(stats.mechanicalFolds, 1);
+  assert.equal(stats.replacedFolds, 1);
+  assert.equal(stats.lastFoldBefore, 100000, "an unknown span must not overwrite a known one");
+  assert.equal(stats.lastFoldAfter, 20000);
+});
+
 test("failures are counted apart from successes", () => {
   resetFoldStats();
   noteModel(100000, 40000);

@@ -100,8 +100,11 @@ const HEALTH = {
   ingress: { ok: true, shaped: 0, snapped: 0, savedTokens: 0, failures: 0, lastError: "" },
   shaping: { ok: true, shaped: 0, snapped: 0, savedTokens: 0, failures: 0, lastError: "" },
   compaction: {
-    model: { compactions: 0, failures: 0, savedTokens: 0, lastBefore: 0, lastAfter: 0 },
-    mechanical: { manual: 0, replaced: 0, live: 4 }
+    // `manual` / `auto` are the trigger split; `lastBefore` / `lastAfter` feed the
+    // 最近一次折页 row. Present here because a missing key would silently render as
+    // "尚未运行" and hide a regression in the split.
+    model: { compactions: 0, manualRuns: 0, autoRuns: 0, failures: 0, savedTokens: 0, lastBefore: 0, lastAfter: 0 },
+    mechanical: { manual: 0, replaced: 0, live: 4, lastBefore: 0, lastAfter: 0, lastAt: 0 }
   },
   hook: { live: 4, wrapped: 0, mechanicalFolds: 0, replacedFolds: 0, unsupported: 0, unsupportedEngines: [] },
   config: {}
@@ -470,7 +473,7 @@ test("a rejected write is shown as an error, not as a saved value", async () => 
 
 test("every tab renders without throwing", async () => {
   const panel = await mountLoaded();
-  const labels = ["模型", "自动压缩", "机械", "诊断"];
+  const labels = ["模型", "自动压缩", "机械", "状态"];
   for (const label of labels) {
     assert.doesNotThrow(() => panel.openTab(label), `tab "${label}" must render`);
   }
@@ -489,13 +492,20 @@ test("the fold tab is gone, and its contents survived the move", async () => {
   panel.openTab("自动压缩");
   assert.match(panel.text, /压缩引擎/, "the engine choice leads the 自动压缩 tab");
 
-  panel.openTab("诊断");
+  panel.openTab("状态");
   // The command hint moved here with the toggle and stays. The card sample also
   // moved here, then was dropped on request: a frozen fake card showed the shape of
   // a fold but sat between the live counters and the commands, where it read as
   // stale data. Only the real counts belong on this tab now.
   assert.ok(!panel.text.includes("折页卡示例"), "the card sample was removed");
-  assert.match(panel.text, /\/compact-manager \[ledger\|saviour\|auto\]/, "the command hint stays");
+  // The hint names the three engine arguments and the status verb. It must not use
+  // `[a|b|c]` brackets: those read as literal characters to anyone about to type
+  // the command, and the adjacent `/compact` in the UI is a different command.
+  assert.match(panel.text, /\/compact-manager ledger\|saviour\|auto/, "the command hint stays");
+  assert.match(panel.text, /mechanical 可作为 ledger 的别名/, "the alias must be stated, or nobody uses it");
+  // The process-scope disclaimer is gone: the counters are persisted now, so
+  // "清零 on restart" would be actively wrong.
+  assert.ok(!panel.text.includes("本进程内"), "the stale process-scope note must be removed");
 });
 
 test("the 自动压缩 tab shows the resolved trigger from the Host", async () => {
@@ -573,7 +583,7 @@ test("committing the displayed percent stores the ratio again", async () => {
 
 test("the diagnostics tab shows both strategy groups", async () => {
   const panel = await mountLoaded({ settlePreview: true });
-  panel.openTab("诊断");
+  panel.openTab("状态");
   // The health fetch runs from the refresh button, so click it before asserting.
   const refresh = findAll(panel.tree, "button").find((button) => textOf(button).includes("刷新"));
   assert.ok(refresh, "the diagnostics tab must offer a refresh action");
@@ -584,6 +594,13 @@ test("the diagnostics tab shows both strategy groups", async () => {
   assert.match(panel.text, /模型压缩/);
   assert.match(panel.text, /非模型压缩/);
   assert.match(panel.text, /手动折页/);
+  // The model total is split by what triggered it; without both cells the pane
+  // cannot answer "did the threshold ever fire on its own?".
+  assert.match(panel.text, /接管压缩/, "the automatic half of the model count must be visible");
+  assert.match(panel.text, /手动压缩/, "the user-triggered half must be visible too");
+  // The mechanical group gained a last-run row of its own.
+  assert.match(panel.text, /最近一次折页/);
+  assert.match(panel.text, /上次折页时间/);
 });
 
 test("the model tab offers both models, not just one", async () => {
@@ -813,7 +830,7 @@ test("the 自动压缩 tab comes first and opens by default", async () => {
   // settings can have any effect — so it has to be readable before them.
   const panel = await mountLoaded({ settlePreview: true });
   const tabs = panel.tabs.map((button) => textOf(button).trim());
-  assert.deepEqual(tabs, ["自动压缩", "模型", "机械", "诊断"], "自动压缩 must be the first tab");
+  assert.deepEqual(tabs, ["自动压缩", "模型", "机械", "状态"], "自动压缩 must be the first tab");
   // No openTab() call: this is the tab the panel picks on its own.
   assert.match(panel.text, /压缩引擎/, "the 自动压缩 tab must be the one shown initially");
 });

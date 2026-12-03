@@ -353,11 +353,14 @@ function CompactFooter({ state, sending, error, act }) {
  *    from the bottom to show how far a fold had got; the official artwork has no
  *    such notch, so progress is shown by the component's own animation instead.
  */
-function FoldBoltIcon() {
+function FoldBoltIcon(props) {
+  // The settings nav hands its icon slot a `size` (16 there); every other caller
+  // draws it at the title size, so 16 stays the default.
+  const size = props?.size ?? 16;
   return h("svg", {
     viewBox: "0 0 16 16",
-    width: 16,
-    height: 16,
+    width: size,
+    height: size,
     fill: "none",
     stroke: "currentColor",
     strokeWidth: 1,
@@ -409,6 +412,19 @@ function SettingsPanel() {
   const [health, setHealth] = React.useState(undefined);
   const [healthBusy, setHealthBusy] = React.useState(false);
   const [healthError, setHealthError] = React.useState("");
+  // Clearing is irreversible and destroys history that took days to accumulate, so
+  // it takes two clicks. The arming decays on its own for the same reason the fold
+  // confirmation does: a primed button left alone must not fire on a later click.
+  const [resetArmed, setResetArmed] = React.useState(false);
+  const [resetBusy, setResetBusy] = React.useState(false);
+  const resetTimer = React.useRef(undefined);
+  React.useEffect(() => {
+    if (!resetArmed) return;
+    resetTimer.current = setTimeout(() => setResetArmed(false), ARM_MS);
+    return () => clearTimeout(resetTimer.current);
+  }, [resetArmed]);
+  // Leaving the tab disarms: the confirmation belongs to the screen it was given on.
+  React.useEffect(() => { setResetArmed(false); }, [tab]);
   const [preview, setPreview] = React.useState(undefined);
   const [previewBusy, setPreviewBusy] = React.useState(false);
 
@@ -599,6 +615,50 @@ function SettingsPanel() {
   };
 
   /**
+   * Clear every stored counter, on disk and in memory.
+   *
+   * The Host answers with a fresh health payload, so the pane repaints from the
+   * cleared state rather than from a local guess at what zero looks like. A
+   * separate reload would be a second round trip that could disagree with the
+   * first if a compaction happened in between.
+   */
+  const resetStats = () => {
+    if (resetBusy) return;
+    if (!resetArmed) {
+      setResetArmed(true);
+      return;
+    }
+    setResetArmed(false);
+    setResetBusy(true);
+    api("", { action: "stats/reset" }).then((value) => {
+      setHealth(value);
+      setHealthError("");
+      setResetBusy(false);
+      notice("记录已清除", { fade: true });
+    }, (error) => {
+      setResetBusy(false);
+      setHealthError(error?.message || "清除失败");
+    });
+  };
+
+  /**
+   * Load the counters when the diagnostics tab opens.
+   *
+   * The pane used to require a click, which meant the numbers a user looked at
+   * were whatever the previous visit had left behind — and after a restart that
+   * was nothing at all. Loading on entry makes the reading always match the Host.
+   *
+   * Keyed on `tab` so it fires once per visit, not on every re-render: `health`
+   * changes on each load and would otherwise loop. The busy flag guards the
+   * switch-out-and-back case, where a request is still in flight.
+   */
+  React.useEffect(() => {
+    if (tab !== "diag" || healthBusy) return;
+    void loadHealth();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- loadHealth is recreated per render; `tab` is the trigger
+  }, [tab]);
+
+  /**
    * Send one real request through the selected model and record what happened.
    *
    * Results are keyed by model number so both stay on screen: comparing model 1
@@ -770,7 +830,7 @@ function SettingsPanel() {
     // cannot be made — the row is gone, not merely uneditable.
     engineChoice(config) === "ledger"
       ? h("p", { className: "dsh-ledger-muted" },
-          "压缩引擎选了「机械」：自动压缩由本地折页接管，下面这些模型设置只在手动模型压缩与 /compact 时才会用到该模型。")
+          "压缩引擎选了「机械」：自动压缩由本地折页接管，下面这些模型设置只在手动模型压缩与官方 /compact 时才会用到该模型。")
       : row("replace", "压缩方式",
           config?.mode === "direct"
             ? "自动压缩直接用备用模型 1，失败后切备用模型 2，官方摘要器不参与。"
@@ -909,6 +969,20 @@ function SettingsPanel() {
     h("div", { className: "dsh-ledger-diag-head" },
       h("button", { type: "button", className: "dsh-ledger-btn", disabled: healthBusy, onClick: loadHealth },
         h(SettingIcon, { name: "pulse", size: 13 }), healthBusy ? "读取中…" : "刷新"),
+      h("button", {
+        type: "button",
+        className: "dsh-ledger-btn",
+        // Same second-click guard as the fold button: the totals are gone for good
+        // once removed, and there is no undo to fall back on.
+        "data-armed": resetArmed ? "1" : undefined,
+        disabled: resetBusy,
+        title: resetArmed
+          ? "再点一次清空全部历史记录，不可恢复"
+          : "清空所有累计记录，包括磁盘上的统计文件",
+        onClick: resetStats
+      },
+        h(SettingIcon, { name: "trash", size: 13 }),
+        resetBusy ? "清除中…" : resetArmed ? "再点一次确认清除" : "清除记录"),
       health ? h("span", { className: "dsh-ledger-ver" }, "v" + health.version) : null
     ),
     healthError ? h("div", { className: "dsh-ledger-note", "data-error": true }, healthError) : null,
@@ -919,7 +993,10 @@ function SettingsPanel() {
     // The fold-card sample used to sit here, left over from the fold tab that was
     // removed. It was reference material rather than a reading, so it went with
     // that tab: what remains on this tab is the live counters and the commands.
-    h("p", { className: "dsh-ledger-muted" }, "命令：/compact-manager [ledger|saviour|auto] · /compact-manager status")
+    h("p", { className: "dsh-ledger-muted" },
+      "命令：/compact-manager ledger|saviour|auto → 立即用该引擎压缩一次；"
+      + "/compact-manager status → 打印当前生效的触发点。"
+      + "（mechanical 可作为 ledger 的别名）")
   );
 
 
@@ -941,7 +1018,7 @@ function SettingsPanel() {
       { id: "trigger", label: "自动压缩", icon: "gauge" },
       { id: "model", label: "模型", icon: "model" },
       { id: "ingress", label: "机械", icon: "ingress" },
-      { id: "diag", label: "诊断", icon: "pulse", badge: health && health.ingress.ok === false ? "!" : undefined }
+      { id: "diag", label: "状态", icon: "pulse", badge: health && health.ingress.ok === false ? "!" : undefined }
     ], active: tab, onSelect: setTab }),
     panes[tab],
     message
@@ -1062,7 +1139,7 @@ function EngineChoice({ config, onPick }) {
  *  automatic compaction; `压缩方式` below only refines the model branch. */
 function engineRow(row, config, patch) {
   return row("replace", "压缩引擎",
-    "决定自动压缩走哪条路：机械＝本地折页接管，不调模型、不花 token；模型＝由压缩模型参与，具体是「官方优先失败后救援」还是「直接用模型」由下方「压缩方式」决定。它同时决定两个手动按钮与 /compact 的引擎，并会一次写入两处配置，所以不会出现自相矛盾的状态。",
+    "决定自动压缩走哪条路：机械＝本地折页接管，不调模型、不花 token；模型＝由压缩模型参与，具体是「官方优先失败后救援」还是「直接用模型」由下方「压缩方式」决定。它同时决定两个手动按钮与官方 /compact 的引擎，并会一次写入两处配置，所以不会出现自相矛盾的状态。",
     h(EngineChoice, { config, onPick: patch }));
 }
 
@@ -1216,7 +1293,6 @@ function DiagGroups({ health }) {
   const shaping = health.shaping ?? health.ingress ?? {};
   const model = health.compaction?.model ?? {};
   const mechanical = health.compaction?.mechanical ?? {};
-  const idle = (shaping.shaped ?? 0) === 0 && (shaping.failures ?? 0) === 0;
   const lastRun = model.lastBefore || model.lastAfter
     ? `${formatTokens(model.lastBefore)} → ${formatTokens(model.lastAfter)} tok`
     : "尚未运行";
@@ -1233,14 +1309,35 @@ function DiagGroups({ health }) {
     ? new Date(last.at).toLocaleString()
     : "";
 
+  // The fold has no model to name, so its "最近一次" row shows the span and the
+  // time. `lastFoldAt` is zero until the first fold of the process, which is a
+  // different state from "folded, but the numbers were lost".
+  const lastFold = mechanical.lastBefore || mechanical.lastAfter
+    ? `${formatTokens(mechanical.lastBefore)} → ${formatTokens(mechanical.lastAfter)} tok`
+    : "尚未运行";
+  const lastFoldNote = mechanical.lastAt ? new Date(mechanical.lastAt).toLocaleString() : "";
+
+  // The group holds two different ways of saving tokens locally — folding old
+  // history into a short card, and reshaping oversized tool results — and 共省 is
+  // read as the group's total. Summing them here is the honest number: reporting
+  // only the shaping half made a fold that saved 67k sit beside "共省 0 tok".
+  const mechanicalSaved = (Number(mechanical.savedTokens) || 0) + (Number(shaping.savedTokens) || 0);
+
   return h("div", { className: "dsh-ledger-diag-groups" },
     h("div", { className: "dsh-ledger-diag-group", "data-kind": "model" },
       h(DiagGroupHead, { title: "模型压缩", note: "调压缩模型生成摘要，会花 token" }),
       h("div", { className: "dsh-ledger-grid" },
+        // The total ("压缩次数") was removed on request: it was the sum of the two
+        // cells below, so it repeated information the split already carried.
         h(DiagCell, {
-          label: "压缩次数",
-          value: String(model.compactions ?? 0),
-          title: "用独立压缩模型生成摘要的次数。自动压力触发和手动按钮都算在内。"
+          label: "接管压缩",
+          value: String(model.autoRuns ?? 0),
+          title: "自动触发的模型压缩：上下文达到阈值，或官方引擎失败后由本插件接管。你没有点击，是它在自己跑。"
+        }),
+        h(DiagCell, {
+          label: "手动压缩",
+          value: String(model.manualRuns ?? 0),
+          title: "你主动触发的模型压缩：输入栏「手动模型压缩」按钮，或 /compact-manager 命令。"
         }),
         h(DiagCell, {
           label: "失败",
@@ -1274,6 +1371,9 @@ function DiagGroups({ health }) {
     h("div", { className: "dsh-ledger-diag-group", "data-kind": "mechanical" },
       h(DiagGroupHead, { title: "非模型压缩", note: "本地改写，不调模型、不花 token" }),
       h("div", { className: "dsh-ledger-grid" },
+        // Cell order mirrors the model group on purpose: the two trigger counts
+        // first, then 失败, then 共省, then 最近一次. Reading the two groups side by
+        // side should compare the same positions, not two different layouts.
         h(DiagCell, {
           label: "手动折页",
           value: String(mechanical.manual ?? 0),
@@ -1285,46 +1385,38 @@ function DiagGroups({ health }) {
           title: "「压缩引擎」选「机械」时，本该调模型的自动路径被改成折页的次数。大于 0 说明该设置在起作用。"
         }),
         h(DiagCell, {
-          label: "钩住引擎",
-          value: String(mechanical.live ?? 0),
-          title: "当前存活、已被本插件包装的 compaction-basic 实例数。每个 agent 预设/scope 一个，数量变化正常。"
-        }),
-        h(DiagCell, {
-          label: "已定形",
-          value: String(shaping.shaped ?? 0),
-          title: "累计改写了多少个工具结果。只处理「上一步刚产生、还没被任何请求发送过」的结果；超 minSnapTokens 才动手。"
-        }),
-        h(DiagCell, {
-          label: "其中贴图",
-          value: String(shaping.snapped ?? 0),
-          title: "已定形里有多少个转成了密排 PNG。「允许密图」关闭时恒为 0。"
-        }),
-        h(DiagCell, {
-          label: "定形共省",
-          value: formatTokens(shaping.savedTokens) + " tok",
-          title: "入境整形累计省下的估算 token：原文估算减去改写后估算。"
-        }),
-        h(DiagCell, {
-          label: "定形失败",
+          label: "失败",
           value: String(shaping.failures ?? 0),
           bad: (shaping.failures ?? 0) > 0,
-          title: "入境改写被会话拒绝的次数（surface op 格式不符、append 失败等）。一次 pass 遇到第一个错误就停。"
+          title: "入境改写被会话拒绝的次数（surface op 格式不符、append 失败等）。一次处理遇到第一个错误就停。"
         }),
         h(DiagCell, {
-          label: "状态",
-          value: shaping.ok === false ? "失败" : idle ? "待命" : "正常",
-          bad: shaping.ok === false,
-          title: "待命＝还没遇到需要处理的块；正常＝处理过；失败＝最近一次出错。"
+          label: "共省",
+          value: formatTokens(mechanicalSaved) + " tok",
+          title: "本组累计省下的估算 token：折页省量 + 入境定形省量。两者都是本地改写，不花 token。"
         }),
         h(DiagCell, {
-          label: "会话 API",
-          value: health.sessionApi === "eventAt" ? "eventAt" : health.sessionApi === "events" ? "events(旧)" : "未采样",
-          bad: health.sessionApi === "events",
-          title: "宿主提供的会话读接口。eventAt 是新接口；events（旧）说明版本不匹配，入境整形会退化。"
+          label: "最近一次折页",
+          value: lastFold,
+          title: "最近一次成功的机械折页：折页前估算 → 折页后估算。"
+        }),
+        // 已定形 / 状态 / 会话 API / 钩住引擎 were removed on request: they were
+        // implementation health, not a reading of what the plugin saved. 贴图改写
+        // stays as the one reshaping detail the saved-token total cannot convey.
+        h(DiagCell, {
+          label: "贴图改写",
+          value: String(shaping.snapped ?? 0),
+          title: "有多少个超大的工具结果被改写成了密排 PNG（省得比原文多才贴）。「允许密图」关闭时恒为 0。"
         })
+      ),
+      // Full-width row, mirroring 上次用的模型 in the model group: the fold has no
+      // model to name, so this row carries the timestamp that group shows on the
+      // right of its own last-run row.
+      h("div", { className: "dsh-ledger-last-model" },
+        h("span", { className: "dsh-ledger-last-model-key" }, "上次折页时间"),
+        h("span", { className: "dsh-ledger-last-model-val", title: lastFoldNote || "尚未运行" }, lastFoldNote || "尚未运行")
       )
-    ),
-    h("p", { className: "dsh-ledger-muted" }, "以上都是本进程内的累计计数，宿主重启后归零；不分会话。")
+    )
   );
 }
 
@@ -1374,6 +1466,7 @@ const ICON_PATHS = {
   replace: ["M4 8h12l-3-3", "M20 16H8l3 3"],
   shield: ["M12 4l7 3v5c0 4-3 6.5-7 8-4-1.5-7-4-7-8V7z", "m9 12 2 2 4-4"],
   pulse: ["M3 12h4l2-5 3 10 2-5h7"],
+  trash: ["M5 7h14", "M10 4h4", "M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12", "M10 11v6", "M14 11v6"],
   list: ["M4 7h16M4 12h16M4 17h10"],
   model: ["M12 3l7 4v10l-7 4-7-4V7z", "M12 12l7-4", "M12 12v9", "M12 12 5 8"],
   bolt: ["M13 2 4 14h7l-1 8 10-12h-7l1-8z"]
@@ -1451,52 +1544,6 @@ class SectionBoundary extends React.Component {
  * plugin restores the host gear exactly.
  */
 
-/** Marker attribute; its presence is what the stylesheet keys on. */
-const NAV_ATTR = "data-dcm-nav-icon";
-/** The nav row's own label, used to find our button. */
-const NAV_LABEL = "压缩管理";
-/** Rows live inside the settings dialog's nav; nothing else is decorated. */
-const NAV_BUTTONS = '[role="dialog"] nav button';
-
-/**
- * The same `IconCompactOutline` artwork `FoldBoltIcon` renders, flattened into a
- * mask source: a faint full ring plus a three-quarter arc. As a mask the colour
- * must be opaque black while the stroke stays a stroke, so it cannot reuse the
- * component's element tree directly.
- */
-const NAV_ART = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 16 16\"" +
-  " fill=\"none\" stroke=\"#000\" stroke-width=\"1\"" +
-  " stroke-linecap=\"round\" stroke-linejoin=\"round\">" +
-  "<path opacity=\"0.35\" d=\"M8 14.5C11.5899 14.5 14.5 11.5899 14.5 8C14.5 4.41015 11.5899 1.5 8 1.5C4.41015 1.5 1.5 4.41015 1.5 8C1.5 11.5899 4.41015 14.5 8 14.5Z\"/>" +
-  "<path d=\"M8 1.5C8.85359 1.5 9.69883 1.66813 10.4874 1.99478C11.2761 2.32144 11.9926 2.80022 12.5962 3.40381C13.1998 4.00739 13.6786 4.72394 14.0052 5.51256C14.3319 6.30117 14.5 7.14641 14.5 8\"/>" +
-  "</svg>";
-
-const NAV_MASK = 'url("data:image/svg+xml,' + encodeURIComponent(NAV_ART) + '")';
-const NAV_STYLE_ID = PACKAGE + "/nav-icon.css";
-
-/**
- * `currentColor` + a mask, not a background image: the glyph then follows the
- * nav row's own colour through hover and the active state without this plugin
- * knowing any theme token.
- */
-const NAV_CSS = [
-  "[" + NAV_ATTR + "] > svg { display: none !important; }",
-  "[" + NAV_ATTR + "]::before {",
-  "  content: '';",
-  "  flex: none;",
-  "  width: 16px;",
-  "  height: 16px;",
-  "  background-color: currentColor;",
-  "  -webkit-mask: " + NAV_MASK + " center / 16px 16px no-repeat;",
-  "  mask: " + NAV_MASK + " center / 16px 16px no-repeat;",
-  "}"
-].join("\n");
-
-/** True when this button is the settings row we own. */
-function isOwnNavRow(button) {
-  return String(button.textContent ?? "").trim() === NAV_LABEL;
-}
-
 /**
  * Whether a plugin-detail slot subject names this plugin.
  *
@@ -1517,23 +1564,6 @@ function ownsSubject(subject) {
   if (subject.kind === "bundle") return subject.pkg?.name === PACKAGE;
   if (subject.kind === "row") return subject.row?.moduleName === PACKAGE;
   if (subject.kind === "item") return subject.id === PACKAGE;
-  return false;
-}
-
-/**
- * Mark or unmark one nav button.
- * @returns whether the DOM actually changed, so the paint loop can stay quiet.
- */
-function decorateNav(button) {
-  if (isOwnNavRow(button)) {
-    if (button.getAttribute(NAV_ATTR) === "") return false;
-    button.setAttribute(NAV_ATTR, "");
-    return true;
-  }
-  if (button.hasAttribute(NAV_ATTR)) {
-    button.removeAttribute(NAV_ATTR);
-    return true;
-  }
   return false;
 }
 
@@ -1560,44 +1590,6 @@ function apply(ctx) {
     return () => { tag.remove(); };
   }, PACKAGE + ": css");
 
-  // The settings nav glyph: marked up by label, painted by one owned stylesheet.
-  // A MutationObserver covers the panel opening, closing and re-rendering; the
-  // microtask debounce keeps a single pass per frame instead of one per mutation.
-  ctx.effect(() => {
-    if (typeof document === "undefined") return;
-    let style = document.getElementById(NAV_STYLE_ID);
-    if (style === null) {
-      style = document.createElement("style");
-      style.id = NAV_STYLE_ID;
-      document.head.appendChild(style);
-    }
-    style.textContent = NAV_CSS;
-
-    let stopped = false;
-    let queued = false;
-    const paint = () => {
-      queued = false;
-      if (stopped) return;
-      for (const button of document.querySelectorAll(NAV_BUTTONS)) decorateNav(button);
-    };
-    const schedule = () => {
-      if (queued || stopped) return;
-      queued = true;
-      queueMicrotask(paint);
-    };
-
-    paint();
-    const observer = new MutationObserver(schedule);
-    observer.observe(document.body, { childList: true, subtree: true, characterData: true });
-    return () => {
-      stopped = true;
-      observer.disconnect();
-      const tag = document.getElementById(NAV_STYLE_ID);
-      if (tag !== null) tag.remove();
-      for (const marked of document.querySelectorAll("[" + NAV_ATTR + "]")) marked.removeAttribute(NAV_ATTR);
-    };
-  }, PACKAGE + ": settings nav glyph");
-
   ctx.slots.inject("conversation.input.right", () => ctx.slots.register({
     name: "conversation.input.right",
     id: "compact-manager-popup-anchor",
@@ -1613,6 +1605,19 @@ function apply(ctx) {
     order: 18,
     label: () => "压缩管理"
   }, () => h(SectionBoundary, null, h(SettingsPanel))));
+
+  // The icon beside that nav row. The shell renders
+  // `renderSlot("settings.section.icon", { size: 16, active }, { only: row.id,
+  // fallback: navIcon(row.id) })`, so an unregistered id falls back to the generic
+  // gear. Registering here is what turns that gear into the compaction mark —
+  // this used to be done by hiding the fallback with CSS and painting a pseudo
+  // element, which left the gear visible because it sits in a wrapper span.
+  // `{ only: id }` scopes it: the slot is rendered once per settings row.
+  ctx.slots.inject("settings.section.icon", () => ctx.slots.register({
+    name: "settings.section.icon",
+    id: "compact-manager",
+    order: 18
+  }, (props) => h(FoldBoltIcon, { size: props?.size ?? 16 })));
 
   // The plugin detail page alternative, disabled: the same form used to render
   // inside the plugin's own detail page. Kept as a comment rather than deleted so

@@ -16,6 +16,14 @@ import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import assert from "node:assert/strict";
 
+// `apply()` attaches the stats sink, which persists counters under `DSH_HOME`.
+// Running this probe must never write into the user's real home, so point the
+// variable at a scratch directory *before* anything resolves the path.
+process.env.DSH_HOME = join(
+  (await import("node:os")).tmpdir(),
+  `dsh-compact-manager-probe-${process.pid}`
+);
+
 const here = dirname(fileURLToPath(import.meta.url));
 const lib = pathToFileURL(join(here, "..", "lib", "index.js")).href;
 
@@ -185,16 +193,21 @@ for (const key of ["ok", "shaped", "snapped", "savedTokens", "failures", "lastEr
 // folds once made the model path look like it never ran; a missing field must fail
 // here rather than be defaulted at render time, because the split shape is the
 // contract the pane reads.
-for (const key of ["compactions", "failures", "savedTokens", "lastBefore", "lastAfter"]) {
+for (const key of ["compactions", "manualRuns", "autoRuns", "failures", "savedTokens", "lastBefore", "lastAfter"]) {
   assert.ok(key in health.compaction.model, `health.compaction.model.${key} must be present`);
   assert.equal(typeof health.compaction.model[key], "number", `health.compaction.model.${key} must be a number`);
 }
-for (const key of ["manual", "replaced", "live"]) {
+for (const key of ["manual", "replaced", "live", "lastBefore", "lastAfter", "lastAt"]) {
   assert.ok(key in health.compaction.mechanical, `health.compaction.mechanical.${key} must be present`);
   assert.equal(typeof health.compaction.mechanical[key], "number", `health.compaction.mechanical.${key} must be a number`);
 }
 // The two groups are disjoint strategies; a shared counter would be double-counted.
+// The model group's trigger split is deliberately `manualRuns`/`autoRuns` rather
+// than `manual`/`auto`: `manual` already means "manual fold" in the mechanical
+// group, and one key meaning two things across groups is how a wrong number gets
+// shipped.
 assert.equal("manual" in health.compaction.model, false, "the model group must not carry fold counters");
+assert.equal("auto" in health.compaction.model, false, "nor a bare 'auto' that could be read as the engine setting");
 for (const key of ["live", "wrapped", "mechanicalFolds", "replacedFolds", "unsupported", "unsupportedEngines"]) {
   assert.ok(key in health.hook, `health.hook.${key} must be present`);
 }
@@ -210,6 +223,37 @@ for (const key of Object.keys(config)) {
 assert.equal(saved.engine, "ledger");
 assert.equal(saved.ingress, false);
 assert.equal(saved.provider, "p");
+
+// --- stats persistence is actually attached --------------------------------
+// `ctx.effect(() => () => { attach(); ... })` registers an effect whose *body*
+// only returns a disposer: the attachment never runs, the sink stays null, and
+// every counter silently stays in memory. That bug shipped once and looked
+// identical to "the file just isn't there yet", so assert the observable effect
+// instead of trusting the registration shape.
+//
+// `hookStats()` reads the same module-level counters the sink fires from, so a
+// fold recorded here must leave a file behind at the resolved path.
+{
+  const { hookStats, noteFold } = await import(
+    pathToFileURL(join(here, "..", "lib", "ledger", "hook.js")).href
+  );
+  const { readStats, statsPath, removeStats } = await import(
+    pathToFileURL(join(here, "..", "lib", "ledger", "stats-file.js")).href
+  );
+  const statsFile = health.statsFile;
+  assert.equal(statsFile, statsPath(), "the payload must name the file it persists to");
+  const before = hookStats().mechanicalFolds;
+  noteFold("manual", { beforeTokens: 1000, afterTokens: 100 });
+  assert.equal(hookStats().mechanicalFolds, before + 1, "the counter itself must move");
+  // The writer debounces, so give the 800ms window room rather than racing it.
+  await new Promise((resolve) => setTimeout(resolve, 1400));
+  const stored = await readStats({ path: statsFile });
+  assert.ok(stored, `a recorded fold must reach ${statsFile}`);
+  assert.equal(stored.mechanicalFolds, before + 1, "the value on disk must match the counter");
+  await removeStats({ path: statsFile });
+  // Leave no scratch directory behind: this probe runs on every `npm run probe`.
+  await (await import("node:fs/promises")).rm(process.env.DSH_HOME, { recursive: true, force: true });
+}
 
 console.log(`OK: ${effects.length} effects, ${listeners.length} event hooks, ${commands.length} command, ${routes.length} route`);
 console.log(`    service methods: ${descriptorNames.join(", ")}`);

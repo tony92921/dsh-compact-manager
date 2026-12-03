@@ -112,6 +112,10 @@ const HEALTH = {
   compaction: {
     model: {
       compactions: 9,
+      // The trigger split: `compactions` is the sum, kept in the payload but no
+      // longer rendered. 6 + 3 = 9 keeps the fixture internally consistent.
+      manualRuns: 3,
+      autoRuns: 6,
       failures: 1,
       savedTokens: 240000,
       lastBefore: 180000,
@@ -126,7 +130,17 @@ const HEALTH = {
         failedModel: ""
       }
     },
-    mechanical: { manual: 2, replaced: 5, live: 4 }
+    mechanical: {
+      manual: 2,
+      replaced: 5,
+      live: 4,
+      lastBefore: 320000,
+      lastAfter: 21000,
+      lastAt: 1793243700000,
+      // Fold savings are their own total; the group's 共省 adds them to the
+      // ingress-shaping savings that the shaping block carries.
+      savedTokens: 150000
+    }
   },
   hook: { live: 4, wrapped: 16, mechanicalFolds: 2, replacedFolds: 5, unsupported: 0, unsupportedEngines: [] },
   config: {}
@@ -148,7 +162,13 @@ function render(health) {
     // The last-model row is not a DiagCell (it is full-width), so its text can only
     // be asserted on the rendered tree.
     text: textOf(tree),
-    byLabel: new Map(cells.map((cell) => [cell.label, cell]))
+    // Keyed by label, first occurrence wins. Both groups now use the labels 失败
+    // and 共省, so a plain `new Map(...)` would silently keep only the last one and
+    // let an assertion pass against the wrong group — use `all` below when the
+    // label is not unique.
+    byLabel: new Map(cells.map((cell) => [cell.label, cell])),
+    /** Every cell carrying a label, in render order. */
+    all: (label) => cells.filter((cell) => cell.label === label)
   };
 }
 
@@ -165,10 +185,20 @@ function textOf(node) {
 }
 
 test("the pane reports the model path, not only folds", () => {
-  const { byLabel } = render(HEALTH);
-  assert.equal(byLabel.get("压缩次数")?.value, "9");
-  assert.equal(byLabel.get("失败")?.value, "1");
-  assert.equal(byLabel.get("共省")?.value, "240k tok");
+  const { byLabel, all } = render(HEALTH);
+  // The summed "压缩次数" cell was removed on request: it only repeated the two
+  // split cells below, so it must not come back on its own.
+  assert.equal(byLabel.has("压缩次数"), false, "the total is gone; the split carries the same information");
+  assert.equal(byLabel.get("接管压缩")?.value, "6", "the automatic half must be counted");
+  assert.equal(byLabel.get("手动压缩")?.value, "3", "the user-triggered half must be counted");
+  // Both groups label a cell 失败, so pick by value: the model group's is 1.
+  const failures = all("失败").map((cell) => cell.value);
+  assert.deepEqual(failures, ["1", "0"], "model failures first, then shaping failures");
+  // 共省 in the mechanical group is the whole group's total: fold savings plus
+  // ingress-shaping savings. Reporting only the shaping half is what let a fold
+  // that saved 150k sit next to "共省 0 tok".
+  assert.equal(byLabel.get("共省")?.value, "234k tok", "mechanical 共省 sums folds and reshaping");
+  assert.equal(all("共省")[0].value, "240k tok", "the model path's saving is the first 共省 cell");
   assert.equal(byLabel.get("最近一次")?.value, "180k → 45k tok");
 });
 
@@ -178,6 +208,24 @@ test("manual folds and replaceDefault takeovers are separate cells", () => {
   assert.equal(byLabel.get("接管折页")?.value, "5");
   // The summed value the old pane showed must not exist as a label any more.
   assert.equal(byLabel.has("机械折页"), false, "the merged counter must be gone");
+});
+
+test("a fold that saved tokens is not reported as 共省 0", () => {
+  // The regression this pins: 共省 used to read only the ingress-shaping total, so
+  // a session that had folded old history but not yet reshaped a tool result showed
+  // "最近一次折页 89k → 22k tok" directly above "共省 0 tok". Both are local
+  // rewrites and the user reads that cell as the group's total.
+  const { byLabel } = render({
+    ...HEALTH,
+    shaping: { ok: true, shaped: 0, snapped: 0, savedTokens: 0, failures: 0, lastError: "" },
+    ingress: { ok: true, shaped: 0, snapped: 0, savedTokens: 0, failures: 0, lastError: "" },
+    compaction: {
+      ...HEALTH.compaction,
+      mechanical: { ...HEALTH.compaction.mechanical, savedTokens: 67000 }
+    }
+  });
+  assert.equal(byLabel.get("共省")?.value, "67k tok", "fold savings must reach 共省 on their own");
+  assert.equal(byLabel.get("最近一次折页")?.value, "320k → 21k tok", "and the last-run row still shows its own span");
 });
 
 test("the pane names the model that produced the last summary", () => {
@@ -228,24 +276,29 @@ test("before any run the last-model row says so instead of showing a blank", () 
 
 test("every cell carries a hover description", () => {
   const { cells } = render(HEALTH);
-  assert.ok(cells.length >= 12, `expected both groups, got ${cells.length}`);
+  // 5 in the model group + 6 in the mechanical group. 钩住引擎 and the standalone
+  // 上次折页时间 cell were dropped; the time now lives in a full-width row, which
+  // is not a DiagCell.
+  assert.equal(cells.length, 11, `expected 11 cells, got ${cells.length}`);
   for (const cell of cells) {
     assert.ok(typeof cell.title === "string" && cell.title.length > 8, `cell "${cell.label}" needs a real title`);
   }
 });
 
 test("a failing ingress pass is marked bad, not merely counted", () => {
-  const { byLabel } = render({
+  const { all } = render({
     ...HEALTH,
     sessionApi: "events",
     shaping: { ...HEALTH.shaping, ok: false, failures: 2, lastError: "surface op rejected" }
   });
-  assert.equal(byLabel.get("定形失败")?.bad, true);
-  assert.equal(byLabel.get("定形失败")?.value, "2");
-  assert.equal(byLabel.get("状态")?.value, "失败");
-  assert.equal(byLabel.get("状态")?.bad, true);
-  assert.equal(byLabel.get("会话 API")?.value, "events(旧)");
-  assert.equal(byLabel.get("会话 API")?.bad, true);
+  // The failure cell is the only surviving symptom: 状态 and 会话 API were removed
+  // as implementation health, so this cell has to carry the signal alone. Both
+  // groups label a cell 失败, so the shaping one is picked by position, not name.
+  const failures = all("失败");
+  assert.equal(failures.length, 2);
+  assert.equal(failures[1].value, "2", "the shaping failure count");
+  assert.equal(failures[1].bad, true, "a failing pass must be visually marked");
+  assert.equal(failures[0].value, "1", "the model group's count is its own, not the shaping figure");
 });
 
 test("the last-run cell says so instead of showing 0 → 0 before any model run", () => {
@@ -267,7 +320,10 @@ test("a payload without the new groups still renders", () => {
     hook: { live: 2, wrapped: 0, mechanicalFolds: 0, replacedFolds: 0, unsupported: 0, unsupportedEngines: [] },
     config: {}
   });
-  assert.equal(byLabel.get("钩住引擎")?.value, "0", "a missing group renders zero, not a throw");
-  assert.equal(byLabel.get("压缩次数")?.value, "0");
-  assert.equal(byLabel.get("已定形")?.value, "0");
+  assert.equal(byLabel.get("接管压缩")?.value, "0");
+  assert.equal(byLabel.get("手动压缩")?.value, "0");
+  assert.equal(byLabel.get("贴图改写")?.value, "0");
+  // 钩住引擎 is no longer rendered at all; asserting its absence pins the removal
+  // so it cannot quietly come back with a zero.
+  assert.equal(byLabel.has("钩住引擎"), false, "the engine-instance count was removed from the pane");
 });

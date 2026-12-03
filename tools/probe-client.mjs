@@ -136,8 +136,8 @@ module.apply(ctx);
 const slots = registrations.filter((row) => row.via === "register");
 const names = slots.map((row) => row.name).sort();
 
-assert.deepEqual(names, ["conversation.input.right", "settings.section"],
-  "the merged client registers the popup and one settings page — nothing in the composer bar");
+assert.deepEqual(names, ["conversation.input.right", "settings.section", "settings.section.icon"],
+  "the merged client registers the popup, the settings page and its nav icon — nothing in the composer bar");
 assert.ok(registrations.some((row) => row.via === "inject" && row.name === "conversation.input.right"));
 assert.ok(!registrations.some((row) => row.name === "conversation.input.left"),
   "the composer bolt was removed; nothing may claim its slot");
@@ -150,6 +150,16 @@ assert.equal(settings.id, "compact-manager");
 assert.equal(settings.order, 18);
 assert.equal(typeof settings.label, "function", "the settings nav needs a label to show");
 assert.equal(settings.label(), "压缩管理");
+
+// The nav icon must come from the icon slot, not from a CSS pseudo element over
+// the shell's fallback gear: the shell renders `settings.section.icon` with
+// `{ only: id, fallback: navIcon(id) }`, so registering here is what replaces the
+// gear rather than painting something next to it.
+const icon = slots.find((row) => row.name === "settings.section.icon");
+assert.equal(icon.id, "compact-manager");
+assert.equal(icon.order, 18);
+assert.ok(icon.component({ size: 16, active: false }),
+  "the icon slot must render the compaction mark");
 
 // The settings component renders the form unconditionally — the slot is already
 // scoped to this plugin's own page, so there is no subject to filter on.

@@ -315,8 +315,15 @@ function CompactFooter({ state, sending, error, act }) {
         ? "已排除异常历史用量，当前按消息和工具估算。"
         : "已按新模型的上下文容量重新估算。") : null,
     error ? h("div", { className: "dsh-cs-error", role: "alert" }, error) : null,
-    state && noModel && engine !== "ledger"
-      ? h("div", { className: "dsh-cs-status" }, "先在设置 → 压缩管理 中选择压缩模型；或直接用「手动机械压缩」。")
+    // The model button names the model path, so it never folds and this warning is
+    // about the *official* fallback that takes over when no model is configured.
+    // The old condition also required `engine !== "ledger"`, but `engine` is
+    // `chooseFor`'s answer — already `ledger` in exactly the case that needed the
+    // warning — so it could never render.
+    state && noModel
+      ? h("div", { className: "dsh-cs-status" }, engine === "ledger"
+          ? "未选择压缩模型，且压缩引擎为「机械」：自动压缩会做本地折页。上面的「手动模型压缩」仍会先试官方摘要器。"
+          : "未选择压缩模型：「手动模型压缩」会先用官方摘要器，失败后因无备用模型而报错。")
       : null,
     state && !state.available ? h("div", { className: "dsh-cs-status" }, "当前会话的 Compact 后端尚未就绪。") : null,
     job?.phase === "failed" ? h("div", { className: "dsh-cs-actions" },

@@ -816,12 +816,17 @@ test("on the model branch the mode row is back and editable", async () => {
 
 test("with the engine on 模型, each mode describes its own behaviour", async () => {
   const direct = await mountSwitch("direct");
-  assert.match(direct.text, /自动压缩直接用备用模型 1/);
+  assert.match(direct.text, /直接使用备用模型 1/);
   assert.match(direct.text, /官方摘要器不参与/);
+  // The rule covers the manual model button as well, so the description has to say
+  // so — otherwise the same setting means two different things on two paths, which
+  // is exactly the bug this release removes.
+  assert.match(direct.text, /「手动模型压缩」都按这个走/, "direct must state that the button obeys it too");
   assert.doesNotMatch(direct.text, /救援前官方失败次数/, "the rescue count is meaningless in direct mode");
 
   const rescue = await mountSwitch("rescue");
-  assert.match(rescue.text, /自动压缩先由官方处理/);
+  assert.match(rescue.text, /先由官方摘要器处理/);
+  assert.match(rescue.text, /「手动模型压缩」都按这个走/, "rescue must state that the button obeys it too");
   assert.match(rescue.text, /救援前官方失败次数/, "rescue mode must expose the failure threshold");
 });
 

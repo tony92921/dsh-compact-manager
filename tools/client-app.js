@@ -322,8 +322,8 @@ function CompactFooter({ state, sending, error, act }) {
     // warning — so it could never render.
     state && noModel
       ? h("div", { className: "dsh-cs-status" }, engine === "ledger"
-          ? "未选择压缩模型，且压缩引擎为「机械」：自动压缩会做本地折页。上面的「手动模型压缩」仍会先试官方摘要器。"
-          : "未选择压缩模型：「手动模型压缩」会先用官方摘要器，失败后因无备用模型而报错。")
+          ? "未选择压缩模型，且压缩引擎为「机械」：自动压缩会做本地折页。上面的「手动模型压缩」仍会走官方摘要器。"
+          : "未选择压缩模型：「手动模型压缩」会走官方摘要器（用当前对话的模型）。官方失败后没有救援模型可接手，届时会提示你选择压缩模型。")
       : null,
     state && !state.available ? h("div", { className: "dsh-cs-status" }, "当前会话的 Compact 后端尚未就绪。") : null,
     job?.phase === "failed" ? h("div", { className: "dsh-cs-actions" },
@@ -840,8 +840,8 @@ function SettingsPanel() {
           "压缩引擎选了「机械」：自动压缩由本地折页接管，下面这些模型设置只在手动模型压缩与官方 /compact 时才会用到该模型。")
       : row("replace", "压缩方式",
           config?.mode === "direct"
-            ? "自动压缩直接用备用模型 1，失败后切备用模型 2，官方摘要器不参与。"
-            : `自动压缩先由官方处理，连续失败 ${config?.rescueAfterFailures ?? 2} 次后交给备用模型 1，再失败才切备用模型 2。`,
+            ? "直接使用备用模型 1，失败后切备用模型 2，官方摘要器不参与。自动压缩和「手动模型压缩」都按这个走。"
+            : `先由官方摘要器处理，连续失败 ${config?.rescueAfterFailures ?? 2} 次后交给备用模型 1，再失败才切备用模型 2。自动压缩和「手动模型压缩」都按这个走。`,
           h("select", {
             className: "dsh-ledger-select",
             value: config?.mode ?? "rescue",
@@ -854,7 +854,7 @@ function SettingsPanel() {
     // select that chooses it, and disappears with the select it depends on.
     engineChoice(config) !== "ledger" && config?.mode !== "direct"
       ? number("gauge", "救援前官方失败次数",
-          `官方摘要器连续失败到这一次数，才交给备用模型 1。每次失败都是一次完整请求，调到 1 可以少花一次。`,
+          `官方摘要器连续失败到这一次数，才交给备用模型 1。自动压缩与「手动模型压缩」共用这个计数。每次失败都是一次完整请求，调到 1 可以少花一次。`,
           "rescueAfterFailures", { min: 1, max: 5, step: 1, suffix: "次", fallback: 2 })
       : null,
     row("bolt", "备用模型 1",
@@ -1146,7 +1146,7 @@ function EngineChoice({ config, onPick }) {
  *  automatic compaction; `压缩方式` below only refines the model branch. */
 function engineRow(row, config, patch) {
   return row("replace", "压缩引擎",
-    "决定自动压缩走哪条路：机械＝本地折页接管，不调模型、不花 token；模型＝由压缩模型参与，具体是「官方优先失败后救援」还是「直接用模型」由下方「压缩方式」决定。它同时决定两个手动按钮与官方 /compact 的引擎，并会一次写入两处配置，所以不会出现自相矛盾的状态。",
+    "决定自动压缩走哪条路：机械＝本地折页接管，不调模型、不花 token；模型＝由压缩模型参与，具体是「官方优先失败后救援」还是「直接用模型」由下方「压缩方式」决定。手动按钮不受它影响：「手动模型压缩」永远走模型路径（具体按「压缩方式」），「手动机械压缩」永远折页。",
     h(EngineChoice, { config, onPick: patch }));
 }
 
@@ -1332,7 +1332,7 @@ function DiagGroups({ health }) {
 
   return h("div", { className: "dsh-ledger-diag-groups" },
     h("div", { className: "dsh-ledger-diag-group", "data-kind": "model" },
-      h(DiagGroupHead, { title: "模型压缩", note: "调压缩模型生成摘要，会花 token" }),
+      h(DiagGroupHead, { title: "模型压缩", note: "调模型生成摘要，会花 token；官方摘要器也算在内" }),
       h("div", { className: "dsh-ledger-grid" },
         // The total ("压缩次数") was removed on request: it was the sum of the two
         // cells below, so it repeated information the split already carried.
@@ -1344,13 +1344,13 @@ function DiagGroups({ health }) {
         h(DiagCell, {
           label: "手动压缩",
           value: String(model.manualRuns ?? 0),
-          title: "你主动触发的模型压缩：输入栏「手动模型压缩」按钮，或 /compact-manager 命令。"
+          title: "你主动触发的模型压缩：输入栏「手动模型压缩」按钮，或 /compact-manager 命令。官方摘要器与压缩模型的运行都算在这里。"
         }),
         h(DiagCell, {
           label: "失败",
           value: String(model.failures ?? 0),
           bad: (model.failures ?? 0) > 0,
-          title: "模型压缩真正报错的次数。用户主动取消不计入。"
+          title: "模型压缩真正报错的次数：官方摘要器失败与压缩模型失败都计入，因为它们都花掉了一次请求。用户主动取消不计入。"
         }),
         h(DiagCell, {
           label: "共省",

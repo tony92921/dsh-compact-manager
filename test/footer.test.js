@@ -73,6 +73,7 @@ function loadModule() {
   run({
     __ModuleLoader__: { load: (definition) => { registered = definition; } }
   }, {
+    documentElement: { lang: "zh-CN" },
     querySelector: () => null,
     createElement: () => ({ dataset: {}, textContent: "" }),
     head: { appendChild: () => {} }
@@ -261,7 +262,7 @@ test("the fold button carries no running marker while the model is the job", () 
     "a model compaction must not mark the fold button as running");
   assert.equal(foldFor({ phase: "running", message: "正在分块压缩 2/5…", completed: 2, total: 5 }).props["data-fold"], undefined,
     "not during chunking either");
-  assert.equal(foldFor({ phase: "running", message: "正在机械折页…" }).props["data-fold"], "1",
+  assert.equal(foldFor({ phase: "running", kind: "mechanical", message: "Folding history…" }).props["data-fold"], "1",
     "a fold marks itself as the running button");
 });
 
@@ -280,7 +281,7 @@ test("both manual buttons are disabled while a job runs, and cancel stays live",
   const footer = mountFooter({
     module,
     harness,
-    state: { ...baseState, job: { phase: "running", message: "正在机械折页…", failures: 0 } }
+    state: { ...baseState, job: { phase: "running", kind: "mechanical", message: "Folding history…", failures: 0 } }
   });
   const labels = footer.buttons.map((button) => textOf(button));
   // The two screenshot-visible actions must not start a second job while one runs.
@@ -307,9 +308,9 @@ test("the fold shows no rotating waiting copy, the model path does", () => {
       (node) => typeof node.type === "function" && node.type.name === "WaitingCopy"
     ) !== undefined;
   };
-  assert.equal(copyIn({ phase: "running", message: "正在机械折页…" }), false, "a fold has no stages to narrate");
+  assert.equal(copyIn({ phase: "running", kind: "mechanical", message: "Folding history…" }), false, "a fold has no stages to narrate");
   assert.equal(copyIn({ phase: "running", message: "正在压缩上下文…" }), true, "the model path keeps the copy");
-  assert.equal(copyIn({ phase: "running", message: "正在合并摘要…" }), true, "the merge stage keeps the copy");
+  assert.equal(copyIn({ phase: "running", stage: "merge", message: "Merging summaries…" }), true, "the merge stage keeps the copy");
 });
 
 test("chunk progress draws a bar, and single-chunk jobs do not", () => {
@@ -331,13 +332,13 @@ test("chunk progress draws a bar, and single-chunk jobs do not", () => {
   assert.ok(chunked, "a chunked compaction must draw the bar");
   assert.equal(chunked.props.style["--dsh-cs-fill"], "40%", "2 of 5 is 40%");
 
-  const merged = barFor({ phase: "running", message: "正在合并摘要…", completed: 5, total: 6 });
+  const merged = barFor({ phase: "running", stage: "merge", message: "Merging summaries…", completed: 5, total: 6 });
   assert.ok(merged, "the merge stage keeps counting");
   assert.equal(merged.props.style["--dsh-cs-fill"], "83%", "5 of 6 rounds to 83%");
 
   assert.equal(barFor({ phase: "running", message: "正在压缩上下文…", completed: 0, total: 1 }), undefined,
     "a single-chunk job must not show a bar");
-  assert.equal(barFor({ phase: "running", message: "正在机械折页…" }), undefined, "a fold has no progress");
+  assert.equal(barFor({ phase: "running", kind: "mechanical", message: "Folding history…" }), undefined, "a fold has no progress");
   assert.equal(barFor({ phase: "idle", message: "" }), undefined, "an idle footer has no bar");
 });
 

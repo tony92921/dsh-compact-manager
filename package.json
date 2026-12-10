@@ -1,7 +1,7 @@
 {
   "name": "dsh-compact-manager",
   "version": "1.0.6",
-  "description": "接管上下文压缩：手动与自动压缩均支持模型压缩和机械折页压缩。模型压缩支持备用模型兜底或直接使用备用模型；机械折页压缩速度快、不消耗 token、原始事件按原序号留在只追加的会话日志里（按 seq 可回溯），算法取自 dsh-ledger-compact。",
+  "description": "Manage manual and automatic context compaction in DeepSeek Harness with model-based summaries, fallback models, or local folding.",
   "license": "MIT",
   "author": "tony92921",
   "repository": {
@@ -17,6 +17,7 @@
   "exports": {
     ".": "./lib/index.js",
     "./client": "./lib/client.js",
+    "./locale/*.json": "./locale/*.json",
     "./package.json": "./package.json"
   },
   "keywords": [
@@ -106,11 +107,13 @@
   },
   "files": [
     "lib",
+    "locale",
     "tools",
     "cordis.patch.yml",
     "LICENSE",
     "NOTICE",
-    "README.md"
+    "README.md",
+    "README.en.md"
   ],
   "devDependencies": {
     "@deepseek-ai/cordis": "^4.0.4",

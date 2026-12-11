@@ -185,7 +185,7 @@ function stubFetch() {
   };
 }
 
-function loadPanel() {
+function loadPanel({ language = "zh-CN", fetch = stubFetch() } = {}) {
   const harness = makeReact();
   const stubs = {
     react: harness.React,
@@ -198,13 +198,14 @@ function loadPanel() {
   run({
     __ModuleLoader__: { load: (definition) => { registered = definition; } }
   }, {
+    documentElement: { lang: language },
     querySelector: () => null,
     createElement: () => ({ dataset: {}, textContent: "" }),
     head: { appendChild: () => {} }
   }, (specifier) => {
     if (specifier in stubs) return stubs[specifier];
     return require(specifier);
-  }, stubFetch());
+  }, fetch);
   return { module: registered.factory((specifier) => {
     if (specifier in stubs) return stubs[specifier];
     throw new Error(`unavailable module: ${specifier}`);
@@ -263,8 +264,8 @@ function textOf(node) {
  * render again to observe the loaded state. Every later interaction re-renders the
  * same way.
  */
-function mountPanel() {
-  const { module, harness } = loadPanel();
+function mountPanel(options) {
+  const { module, harness } = loadPanel(options);
   assert.equal(typeof module.SettingsPanel, "function");
   const render = () => {
     harness.reset();
@@ -315,8 +316,8 @@ function mountPanel() {
  * resolve and the effects' `setState` calls a chance to land in the stub's state
  * slots; the second render then reads them.
  */
-async function mountLoaded({ settlePreview = false } = {}) {
-  const panel = mountPanel();
+async function mountLoaded({ settlePreview = false, ...options } = {}) {
+  const panel = mountPanel(options);
   // Two turns: the effects await `Promise.all`, which awaits the fetch promises.
   await new Promise((resolve) => setImmediate(resolve));
   await new Promise((resolve) => setImmediate(resolve));
@@ -347,18 +348,82 @@ test("the plugin calls itself 压缩管理 everywhere it names itself", async ()
   assert.match(panel.text, /压缩管理/, "the page title must carry the display name");
   assert.doesNotMatch(panel.text, /压缩中继/, "the old name must not survive anywhere in the UI");
 
-  // The section registration is what the settings sidebar shows.
-  const source = readFileSync(join(here, "..", "tools", "client-app.js"), "utf8");
-  assert.match(source, /label: \(\) => "压缩管理"/,
-    "the settings-section label must use the display name");
+  const meta = JSON.parse(readFileSync(join(root, "locale", "zh.json"), "utf8")).meta;
+  assert.equal(meta.title, "压缩管理", "the plugin metadata must use the same display name");
 });
 
 test("messages that point at the settings page use the display name", async () => {
   // A user who reads "先在设置 → X 中选择压缩模型" and cannot find X has been sent to
   // the wrong place. The Host throws this message too, so both halves are checked.
-  const host = readFileSync(join(here, "..", "lib", "controller.js"), "utf8");
+  const host = readFileSync(join(root, "lib", "host-messages.js"), "utf8");
   assert.match(host, /设置 → 压缩管理/, "the Host's prompt must name the settings section");
   assert.doesNotMatch(host, /压缩中继/, "the old name must not survive in the Host");
+});
+
+function languageFetch(initial = "auto") {
+  const fallback = stubFetch();
+  let locale = initial;
+  let reject = false;
+  const writes = [];
+  const fetch = async (url, init) => {
+    const query = new URL(url, "http://localhost").searchParams;
+    const action = init?.body && JSON.parse(init.body);
+    const respond = (body, status = 200) => ({ ok: status < 400, status, text: async () => JSON.stringify(body) });
+    if (action?.action === "locale") {
+      writes.push({ ...action, hint: query.get("locale") });
+      if (reject) return respond({ error: "Profile setting is locked" }, 400);
+      locale = action.locale;
+      return respond({ config: { ...STATE.config, locale } });
+    }
+    if (query.has("preferences")) return respond({ locale });
+    if (query.size === 1 && !action) return respond({ ...STATE, config: { ...STATE.config, locale } });
+    return fallback(url, init);
+  };
+  return { fetch, writes, rejectNextWrites: () => { reject = true; } };
+}
+
+function languagePicker(tree) {
+  return findAll(tree, "select").find((node) => node.props?.["aria-describedby"]?.endsWith("-description"));
+}
+
+test("the picker switches both languages, keeps the active tab, and restores the saved choice", async () => {
+  const { fetch, writes } = languageFetch();
+  const panel = await mountLoaded({ language: "ru-RU", fetch });
+  assert.match(panel.text, /Compaction manager/);
+  panel.openTab("Model");
+  assert.equal(languagePicker(panel.tree).props.value, "auto");
+  languagePicker(panel.tree).props.onChange({ target: { value: "zh" } });
+  await new Promise((resolve) => setImmediate(resolve));
+  panel.settle();
+  assert.equal(panel.tree.props.lang, "zh");
+  assert.match(panel.text, /压缩管理|插件语言/);
+  assert.match(panel.text, /连通性测试/);
+  assert.match(panel.text, /语言已保存/);
+  assert.deepEqual(writes, [{ action: "locale", locale: "zh", hint: "en" }]);
+
+  const reopened = await mountLoaded({ language: "en-US", fetch });
+  assert.equal(languagePicker(reopened.tree).props.value, "zh");
+  assert.match(reopened.text, /压缩管理/);
+  languagePicker(reopened.tree).props.onChange({ target: { value: "en" } });
+  await new Promise((resolve) => setImmediate(resolve));
+  reopened.settle();
+  assert.equal(reopened.tree.props.lang, "en");
+  assert.match(reopened.text, /Language saved/);
+});
+
+test("a failed language write keeps the confirmed language and reports the reason", async () => {
+  const { fetch, rejectNextWrites } = languageFetch("en");
+  const panel = await mountLoaded({ language: "zh-CN", fetch });
+  rejectNextWrites();
+  languagePicker(panel.tree).props.onChange({ target: { value: "zh" } });
+  panel.settle();
+  assert.match(panel.text, /Saving language/);
+  assert.equal(languagePicker(panel.tree).props["aria-disabled"], true);
+  await new Promise((resolve) => setImmediate(resolve));
+  panel.settle();
+  assert.equal(languagePicker(panel.tree).props.value, "en");
+  assert.equal(panel.tree.props.lang, "en");
+  assert.match(panel.text, /Could not save language: Profile setting is locked/);
 });
 
 // --- autosave ---------------------------------------------------------------

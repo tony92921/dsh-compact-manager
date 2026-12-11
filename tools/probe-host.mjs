@@ -216,10 +216,11 @@ for (const key of ["live", "wrapped", "mechanicalFolds", "replacedFolds", "unsup
 const saved = await service.saveConfig({ provider: "p", model: "m", engine: "ledger", ingress: false });
 assert.equal(settingsWrites.length, 1, "save must go through one update");
 assert.equal(settingsWrites[0].ns, "dsh-compact-manager");
-// Every known field is written, because update() merges rather than replaces.
-for (const key of Object.keys(config)) {
+// Every compaction field is written; language has its own independent operation.
+for (const key of Object.keys(config).filter((key) => key !== "locale")) {
   assert.ok(key in settingsWrites[0].patch, `patch must carry ${key}`);
 }
+assert.equal("locale" in settingsWrites[0].patch, false);
 assert.equal(saved.engine, "ledger");
 assert.equal(saved.ingress, false);
 assert.equal(saved.provider, "p");

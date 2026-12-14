@@ -135,7 +135,7 @@ test("no model configured under direct fails instead of folding", () => {
   // answer. Folding would destroy history the user did not ask to lose.
   assert.throws(
     () => controller.request("s1", "configured"),
-    /请先在设置/,
+    /Choose a compaction model in Settings/,
     "a direct run with no model must report the missing model"
   );
 });
@@ -212,7 +212,7 @@ async function runToCompletion(controller, agent) {
     await new Promise((resolve) => setImmediate(resolve));
     if (job.view.phase !== "queued" && job.view.phase !== "running") break;
   }
-  return job.view;
+  return controller.state(agent.session.id, "en").job;
 }
 
 test("the official path never nests a maintenance lease", async () => {
@@ -271,7 +271,8 @@ test("the official body reports an empty session as nothing to compact", async (
   const view = await runToCompletion(controller, agent);
 
   assert.equal(view.phase, "done", `expected a completed run, got ${view.phase}: ${view.message}`);
-  assert.match(view.message, /暂无可压缩的历史/);
+  assert.equal(view.message, "No history to compact yet.");
+  assert.equal(controller.state(agent.session.id, "zh").job.message, "暂无可压缩的历史。");
 });
 
 /**
@@ -317,7 +318,7 @@ function makeRescueRig(settings) {
   controller.rescue = async () => {
     calls.model++;
     controller.job(agent).blocked = false;
-    controller.job(agent).view = { phase: "done", message: "压缩完成（按当前消息和工具估算）。", failures: 0 };
+    controller.job(agent).view = { phase: "done", message: { key: "modelDone" }, failures: 0 };
     return { viaModel: true };
   };
   return { controller, agent, calls };
@@ -360,7 +361,7 @@ test("reaching the threshold with no rescue model names the missing setting", as
 
   assert.equal(calls.official, 1);
   assert.equal(calls.model, 0);
-  assert.match(controller.job(agent).view.message, /请先在设置/);
+  assert.match(view.message, /no rescue model is available.*Choose a compaction model in Settings/);
 });
 
 test("direct skips the official summarizer on the manual button too", async () => {
@@ -495,12 +496,12 @@ test("a failure that never reached the summarizer is not counted as spend", asyn
     originalNow: undefined, // backend not ready: no request can be made
     restore() {}
   });
-  await runToCompletion(controller, agent);
+  const view = await runToCompletion(controller, agent);
 
   // Counting this would make 「失败」 depend on configuration state rather than on
   // money actually spent.
   assert.equal(hookStats().modelFailures, 0, "no request, no failure to report");
-  assert.match(controller.job(agent).view.message, /尚未就绪/);
+  assert.match(view.message, /The official Compact backend is not ready/);
 });
 
 test("an official run with nothing to compact records no model run", async () => {
@@ -519,11 +520,11 @@ test("an official run with nothing to compact records no model run", async () =>
     restore() {}
   });
   controller.officialBody = () => null; // the official entry reports "nothing to do"
-  await runToCompletion(controller, agent);
+  const view = await runToCompletion(controller, agent);
 
   // No compaction ran, so there is nothing to count — an empty session must not
   // inflate the counters the user reads as "how much has this saved me".
   assert.equal(hookStats().modelManual, 0, "an empty run is not a compaction");
   assert.equal(hookStats().modelFailures, 0);
-  assert.match(controller.job(agent).view.message, /暂无可压缩的历史/);
+  assert.equal(view.message, "No history to compact yet.");
 });

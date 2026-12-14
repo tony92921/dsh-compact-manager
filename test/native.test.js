@@ -30,11 +30,21 @@ function fakeHost(overrides = {}) {
     confirmFold: true,
     replaceDefault: false,
     engine: "auto",
+    locale: "auto",
     ...(overrides.settings || {})
   };
   const calls = [];
+  const localeWrites = [];
   const host = {
-    settings: { get: () => settings },
+    settings: {
+      get: () => settings,
+      getLocale: () => settings.locale === "auto" ? "en" : settings.locale,
+      async setLocale(locale) {
+        localeWrites.push(locale);
+        await overrides.persistLocale?.(locale);
+        settings.locale = locale;
+      }
+    },
     controller: {
       chooseFor: (_live, engine) => engine ?? (settings.replaceDefault ? "ledger" : "saviour"),
       // The panel reads the measured before/after off the live job, exactly as the
@@ -52,12 +62,15 @@ function fakeHost(overrides = {}) {
         }
       }
     },
-    runCompaction: async ({ agent, engine }) => {
-      calls.push({ sessionId: agent.session.id, engine });
-      return { kind: "success", text: `已压缩 12 条历史（约 4.2k tokens）· 引擎: deepseek-chat`, summarySeq: 99 };
+    runCompaction: async ({ agent, engine, locale }) => {
+      calls.push({ sessionId: agent.session.id, engine, locale });
+      const text = locale === "zh"
+        ? "已压缩 12 条历史（约 4.2k tokens）· 引擎：deepseek-chat"
+        : "Compacted 12 history entries (about 4.2k tokens) · Engine: deepseek-chat";
+      return { kind: "success", text, summarySeq: 99 };
     }
   };
-  return { host, calls, settings, ...overrides.extra };
+  return { host, calls, localeWrites, settings, ...overrides.extra };
 }
 
 /** The action table a panel registered, so a test can press a button. */
@@ -187,22 +200,32 @@ test("both choices run the shared compaction body and report the result", async 
   attachNative(service, host);
 
   const actions = panels.get("compact-panel").actions;
-  assert.deepEqual(Object.keys(actions).sort(), ["fold", "model"]);
+  assert.deepEqual(Object.keys(actions).sort(), ["fold", "locale-auto", "locale-en", "locale-zh", "model"]);
 
-  for (const [id, engine] of [["model", undefined], ["fold", "ledger"]]) {
+  for (const [id, engine, label] of [
+    ["model", undefined, "Compacting…"], ["fold", "ledger", "Folding history…"]
+  ]) {
     calls.length = 0;
     const effect = actions[id]({ sessionId: "s1" });
     // Long work must be deferred: the bridge caps a handler at 3 s and a
     // compaction routinely takes longer.
     assert.ok(effect.pending, `${id} must return a deferred effect`);
+    assert.equal(effect.pending.label, label);
     assert.ok(effect.pending.timeoutMs <= 60_000);
     assert.equal(typeof effect.result, "function");
 
-    const outcome = await effect.result(new AbortController().signal);
-    assert.equal(outcome.toast, "压缩完成");
+    const running = effect.result(new AbortController().signal);
+    const during = panels.get("compact-panel").view({ sessionId: "s1" });
+    assert.deepEqual(during.children.find((child) => child.type === "callout"),
+      { type: "callout", tone: "info", text: label });
+    for (const child of during.children.filter((child) => child.type === "actions")) {
+      assert.ok(child.items.every((item) => item.label.length <= 15), "running labels stay short");
+    }
+
+    const outcome = await running;
+    assert.equal(outcome.toast, "Compaction complete");
     assert.equal(outcome.refresh, true);
-    assert.equal(calls.length, 1, `${id} must run one compaction`);
-    assert.equal(calls[0].engine, engine);
+    assert.deepEqual(calls, [{ sessionId: "s1", engine, locale: "en" }], `${id} must run one compaction`);
   }
 
   // Refresh is pushed before and after each run so the panel shows progress.
@@ -211,7 +234,7 @@ test("both choices run the shared compaction body and report the result", async 
 });
 
 test("the panel shows the last outcome instead of losing it", async () => {
-  const { host } = fakeHost();
+  const { host } = fakeHost({ settings: { locale: "zh" } });
   const { service, panels } = fakeService();
   attachNative(service, host);
 
@@ -219,7 +242,8 @@ test("the panel shows the last outcome instead of losing it", async () => {
   const before = panels.get("compact-panel").view({ sessionId: "s1" });
   assert.equal(before.children.filter((c) => c.type === "callout").length, 0);
 
-  await panels.get("compact-panel").actions.model({ sessionId: "s1" }).result(new AbortController().signal);
+  const outcome = await panels.get("compact-panel").actions.model({ sessionId: "s1" }).result(new AbortController().signal);
+  assert.equal(outcome.toast, "压缩完成");
 
   const after = panels.get("compact-panel").view({ sessionId: "s1" });
   const callout = after.children.find((c) => c.type === "callout");
@@ -233,29 +257,33 @@ test("the panel shows the last outcome instead of losing it", async () => {
 });
 
 test("a failure is reported as a bad callout, not thrown into the bridge", async () => {
-  const { host } = fakeHost();
-  host.runCompaction = async () => ({ kind: "error", text: "压缩救援等待用户选择重试或取消。" });
+  const { host } = fakeHost({ settings: { locale: "zh" } });
+  const detail = "压缩救援等待用户选择重试或取消。";
+  host.runCompaction = async () => ({ kind: "error", text: detail });
   const { service, panels } = fakeService();
   attachNative(service, host);
 
   const outcome = await panels.get("compact-panel").actions.model({ sessionId: "s1" }).result(new AbortController().signal);
   // Errors go back as a toast; the panel keeps the detailed line.
   assert.ok(outcome.toast.length <= 40, "toast is capped at 40 chars");
+  assert.equal(outcome.toast, "压缩失败，请查看详情。");
   const callout = panels.get("compact-panel").view({ sessionId: "s1" }).children.find((c) => c.type === "callout");
   assert.equal(callout.tone, "bad");
-  assert.match(callout.text, /等待用户选择/);
+  assert.equal(callout.text, detail);
 });
 
 test("a thrown error from the controller still lands in the panel", async () => {
   const { host } = fakeHost();
-  host.runCompaction = async () => { throw new Error("network exploded"); };
+  const detail = "network exploded after waiting for the upstream provider";
+  host.runCompaction = async () => { throw new Error(detail); };
   const { service, panels } = fakeService();
   attachNative(service, host);
 
   const outcome = await panels.get("compact-panel").actions.fold({ sessionId: "s1" }).result(new AbortController().signal);
-  assert.equal(outcome.toast, "network exploded");
+  assert.equal(outcome.toast, "Compaction failed. See details.");
   const callout = panels.get("compact-panel").view({ sessionId: "s1" }).children.find((c) => c.type === "callout");
   assert.equal(callout.tone, "bad");
+  assert.equal(callout.text, detail, "the full external error must remain in the panel");
 });
 
 test("a session with no agent degrades to a message", async () => {
@@ -265,11 +293,75 @@ test("a session with no agent degrades to a message", async () => {
 
   const outcome = await panels.get("compact-panel").actions.model({ sessionId: "unknown" }).result(new AbortController().signal);
   assert.equal(calls.length, 0, "nothing runs without an agent");
-  assert.match(outcome.toast, /没有可压缩/);
+  assert.equal(outcome.toast, "There is no context to compact yet.");
+});
+
+test("the language picker saves a preference and redraws in either language", async () => {
+  const { host, calls, localeWrites } = fakeHost();
+  const { service, panels, refreshes } = fakeService();
+  attachNative(service, host);
+  const panel = panels.get("compact-panel");
+  const scope = { sessionId: "s1" };
+
+  function assertLanguage({ title, row, selected, autoLabel, modelLabel }) {
+    const view = panel.view(scope);
+    assert.equal(view.title, title);
+    assert.ok(view.children.some((child) => child.type === "keyValue" &&
+      child.items.some(([key, value]) => key === row[0] && value === row[1])));
+    const actions = view.children.filter((child) => child.type === "actions").flatMap((child) => child.items);
+    assert.equal(actions.find(({ action }) => action === "model")?.label, modelLabel);
+    assert.deepEqual(actions.filter(({ action }) => action.startsWith("locale-")), [
+      { action: "locale-auto", label: autoLabel, style: selected === "auto" ? "primary" : "plain" },
+      { action: "locale-en", label: "English", style: selected === "en" ? "primary" : "plain" },
+      { action: "locale-zh", label: "简体中文", style: selected === "zh" ? "primary" : "plain" }
+    ]);
+  }
+
+  const autoView = {
+    title: "Compact context", row: ["Plugin language", "Follow Harness"], selected: "auto",
+    autoLabel: "Follow Harness", modelLabel: "Default engine"
+  };
+  assertLanguage(autoView);
+  assert.deepEqual(await panel.actions["locale-zh"](scope), { toast: "语言已保存", refresh: true });
+  assertLanguage({
+    title: "压缩上下文", row: ["插件语言", "简体中文"], selected: "zh",
+    autoLabel: "跟随 Harness", modelLabel: "默认引擎压缩"
+  });
+  assert.equal(panel.actions.model(scope).pending.label, "正在压缩…");
+
+  assert.deepEqual(await panel.actions["locale-en"](scope), { toast: "Language saved", refresh: true });
+  assertLanguage({ ...autoView, row: ["Plugin language", "English"], selected: "en" });
+  assert.equal(panel.actions.model(scope).pending.label, "Compacting…");
+
+  assert.deepEqual(await panel.actions["locale-auto"](scope), { toast: "Language saved", refresh: true });
+  assertLanguage(autoView);
+  assert.deepEqual(localeWrites, ["zh", "en", "auto"]);
+  assert.deepEqual(refreshes, Array.from({ length: 3 }, () => ({ id: "compact-panel", scope })));
+  assert.deepEqual(calls, [], "changing language must not start a compaction");
+});
+
+test("the language picker reports a failed save without changing the panel locale", async () => {
+  const { host, localeWrites, settings } = fakeHost({
+    settings: { locale: "zh" },
+    persistLocale: async () => { throw new Error("read-only"); }
+  });
+  const { service, panels, refreshes } = fakeService();
+  attachNative(service, host);
+  const panel = panels.get("compact-panel");
+  const scope = { sessionId: "s1" };
+  const before = panel.view(scope);
+
+  const result = await panel.actions["locale-en"](scope);
+
+  assert.deepEqual(localeWrites, ["en"], "the requested preference went to persistence");
+  assert.deepEqual(result, { toast: "未能保存语言：read-only" });
+  assert.equal(settings.locale, "zh");
+  assert.deepEqual(panel.view(scope), before);
+  assert.deepEqual(refreshes, [], "a rejected save does not broadcast a successful change");
 });
 
 test("the settings summary follows the live config", () => {
-  const { host, settings } = fakeHost();
+  const { host, settings } = fakeHost({ settings: { locale: "zh" } });
   const { service, panels } = fakeService();
   attachNative(service, host);
 
@@ -279,14 +371,14 @@ test("the settings summary follows the live config", () => {
   };
 
   assert.equal(engineOf()["当前引擎"], "模型");
-  assert.equal(engineOf()["二次确认"], "开（折页需点两次）");
+  assert.equal(engineOf()["网页端折页二次确认"], "开");
 
   settings.replaceDefault = true;
   settings.confirmFold = false;
   settings.mode = "direct";
 
   assert.equal(engineOf()["当前引擎"], "机械（本地折页）");
-  assert.equal(engineOf()["二次确认"], "关（单击即折页）");
+  assert.equal(engineOf()["网页端折页二次确认"], "关");
   assert.equal(engineOf()["压缩方式"], "直接使用备用模型");
 });
 
@@ -303,7 +395,8 @@ test("the bridge is registered through ctx.inject, never a hard dependency", () 
 
 test("a finished run shows the same before → after line as the web footer", async () => {
   const { host } = fakeHost({
-    jobView: { phase: "done", message: "压缩完成", failures: 0, beforeTokens: 48000, afterTokens: 12000 }
+    settings: { locale: "zh" },
+    jobView: { phase: "done", beforeTokens: 48000, afterTokens: 12000 }
   });
   const { service, panels } = fakeService();
   attachNative(service, host);
@@ -334,7 +427,7 @@ test("no before/after is invented when the controller has not measured one", () 
   const view = panels.get("compact-panel").view({ sessionId: "s1" });
   assert.equal(view.children.some((c) => c.type === "progress"), false);
   assert.equal(
-    view.children.some((c) => c.type === "keyValue" && c.items.some(([k]) => k === "压缩前")),
+    view.children.some((c) => c.type === "keyValue" && c.items.some(([k]) => k === "Before compaction")),
     false
   );
 });
@@ -343,7 +436,7 @@ test("a half-measured run shows no before/after yet", async () => {
   // The controller publishes beforeTokens while running and afterTokens only when
   // the run lands. Showing a ratio from half the pair would be a made-up number,
   // so the panel waits for both.
-  const { host, settings } = fakeHost({ jobView: { phase: "running", beforeTokens: 48000 } });
+  const { host } = fakeHost({ jobView: { phase: "running", beforeTokens: 48000 } });
   const { service, panels } = fakeService();
   attachNative(service, host);
 
@@ -352,7 +445,7 @@ test("a half-measured run shows no before/after yet", async () => {
   const view = panels.get("compact-panel").view({ sessionId: "s1" });
   assert.equal(view.children.some((c) => c.type === "progress"), false, "no ratio without both numbers");
   assert.equal(
-    view.children.some((c) => c.type === "keyValue" && c.items.some(([k]) => k === "压缩前")),
+    view.children.some((c) => c.type === "keyValue" && c.items.some(([k]) => k === "Before compaction")),
     false
   );
   // The run itself still reported its outcome.

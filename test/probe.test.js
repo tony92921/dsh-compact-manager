@@ -129,21 +129,21 @@ test("an empty answer is a failure, not a pass", async () => {
   const llm = makeLlm("empty");
   const result = await probeModel({ llm }, { target: TARGET, size: "tiny" });
   assert.equal(result.ok, false);
-  assert.match(result.error, /空/);
+  assert.equal(result.error, "The model returned no content.");
 });
 
 test("an unconfigured model is refused instead of probing another one", async () => {
   const llm = makeLlm("ok");
   const blank = await probeModel({ llm }, { target: { provider: "", model: "" }, size: "tiny" });
   assert.equal(blank.ok, false);
-  assert.match(blank.error, /没有配置/);
+  assert.equal(blank.error, "This model is not configured.");
   assert.equal(llm.calls.length, 0);
 });
 
 test("a host without an llm service reports that, not a crash", async () => {
   const result = await probeModel({}, { target: TARGET, size: "tiny" });
   assert.equal(result.ok, false);
-  assert.match(result.error, /llm/);
+  assert.match(result.error, /LLM service/);
 });
 
 test("the requested length changes how much transcript is sent", async () => {
@@ -162,13 +162,17 @@ test("a probe larger than the model's window is refused before it is sent", asyn
   // error arrives only after the whole transcript has been uploaded. Saying so
   // first is both cheaper and more useful.
   const llm = makeLlm("ok", { contextWindow: 128000 });
-  const result = await probeModel({ llm }, { target: TARGET, size: "full" });
-  assert.equal(result.ok, false);
-  assert.equal(result.phase, "validate");
-  assert.match(result.error, /128k/);
-  // The refusal must also say which size would work: "测不了" alone leaves the user
-  // guessing whether any option fits their model.
-  assert.match(result.error, /改用「中（≈100k tok）」这一档/, "the error must name the largest size that fits");
+  for (const [locale, suggestion] of [
+    [undefined, /Try Medium \(≈100k tok\) instead/],
+    ["zh", /改用「中（≈100k tok）」这一档/]
+  ]) {
+    const result = await probeModel({ llm }, { target: TARGET, size: "full", locale });
+    assert.equal(result.ok, false);
+    assert.equal(result.phase, "validate");
+    assert.match(result.error, /128k/);
+    // A refusal alone leaves the user guessing whether any option fits.
+    assert.match(result.error, suggestion, "the error must name the largest size that fits");
+  }
   assert.equal(llm.calls.length, 0, "no request may be spent on a probe that cannot fit");
 });
 

@@ -21,9 +21,35 @@ const ARM_MS = 4000;
 
 const h = React.createElement;
 
+class CompactApiError extends Error {
+  constructor(key, params) {
+    super(key);
+    this.copy = { key, params };
+  }
+}
+
+// Keep async copy as keys until render, so existing notices follow locale changes.
+// Host and provider error details are already display text, not translation keys.
+function compactErrorCopy(error, fallbackKey) {
+  if (error instanceof CompactApiError) return error.copy;
+  if (fallbackKey && !error?.message) return { key: fallbackKey };
+  return { text: error instanceof Error ? error.message : String(error) };
+}
+
+function renderCompactCopy(t, copy) {
+  if (!copy || typeof copy === "string") return copy;
+  if (copy.detail) return t(copy.key, { detail: renderCompactCopy(t, copy.detail) });
+  return copy.key ? t(copy.key, copy.params) : copy.text;
+}
+
 /** JSON helper over the plugin's own HTTP route. */
 async function api(params = "", data, signal) {
-  const response = await fetch(ENDPOINT + params, {
+  // Send the active Harness language as a hint. The Host applies any saved
+  // plugin override itself, including for requests from another client.
+  const revision = localeGeneration;
+  const query = new URLSearchParams(params);
+  query.set("locale", automaticLocale());
+  const response = await fetch(ENDPOINT + "?" + query, {
     credentials: "same-origin",
     signal,
     ...(data ? {
@@ -37,9 +63,13 @@ async function api(params = "", data, signal) {
   try {
     value = JSON.parse(text);
   } catch {
-    throw new Error(`压缩服务暂未就绪（HTTP ${response.status}），请稍后重试。`);
+    throw new CompactApiError("apiNotReady", { status: response.status });
   }
-  if (!response.ok) throw new Error(value.error ?? `HTTP ${response.status}`);
+  if (!response.ok) {
+    if (value?.error != null) throw new Error(value.error);
+    throw new CompactApiError("apiHttpError", { status: response.status });
+  }
+  if (!data && !signal?.aborted) adoptCompactLocale(value?.config?.locale, revision);
   return value;
 }
 
@@ -92,7 +122,7 @@ function PopupBridge({ sessionId }) {
         // same-session reading until GET replaces it, avoiding an 8M flash.
         if (!abort.signal.aborted) update({ ...value, context: value.context ?? latest.current?.context });
       } catch (error) {
-        if (!abort.signal.aborted) setError(error instanceof Error ? error.message : String(error));
+        if (!abort.signal.aborted) setError(compactErrorCopy(error));
       } finally {
         if (!abort.signal.aborted) {
           posting.current = false;
@@ -114,7 +144,7 @@ function PopupBridge({ sessionId }) {
         }
       } catch (error) {
         if (!abort.signal.aborted) {
-          connectionError = error instanceof Error ? error.message : String(error);
+          connectionError = compactErrorCopy(error);
           setError(connectionError);
         }
       }
@@ -155,7 +185,9 @@ function PopupBridge({ sessionId }) {
         control?.destroy();
         control = ring ? new RingControl(ring) : undefined;
       }
-      control?.update(posting.current ? "sending" : latest.current?.job.phase ?? "idle");
+      const phase = posting.current ? "sending" : latest.current?.job?.phase ?? "idle";
+      const key = phase === "running" ? "ringRunning" : phase === "queued" || phase === "sending" ? "ringQueued" : "ringIdle";
+      control?.update(phase, readCompactLocale().t(key));
       if (owned && owned.parentElement === panel) {
         // The optional breakdown can arrive after the portal footer. React
         // appends its new rows last; keep our action beneath those native rows.
@@ -179,8 +211,10 @@ function PopupBridge({ sessionId }) {
     // Only direct body children, not the streaming transcript subtree.
     portals.observe(root.ownerDocument.body, { childList: true });
     syncMeter.current = sync;
+    const unsubscribe = subscribeCompactLocale(sync);
     sync();
     return () => {
+      unsubscribe();
       syncMeter.current = () => {};
       observer.disconnect();
       portals.disconnect();
@@ -208,27 +242,32 @@ function PopupBridge({ sessionId }) {
  * of duplicating the progress/error/label logic.
  */
 function CompactFooter({ state, sending, error, act }) {
+  const { t, language } = useCompactLocale();
   const job = state?.job;
   const active = job?.phase === "queued" || job?.phase === "running";
   const current = job?.current;
   const busy = sending || active;
   const running = !sending && job?.phase === "running";
-  const stage = job?.message.includes("合并摘要") ? "merge" : "compress";
-  const mechanical = typeof job?.message === "string" && job.message.includes("折页");
+  const stage = job?.stage === "merge" ? "merge" : "compress";
+  const phrases = React.useMemo(() => {
+    const prefix = stage === "merge" ? "waitingMerge" : "waitingCompress";
+    return [1, 2, 3, 4].map((index) => t(prefix + index));
+  }, [stage, t, language]);
+  const mechanical = job?.kind === "mechanical";
   const engine = state?.engine;
   // The rotating waiting copy narrates a model call. A fold is a local rewrite
   // with no stages to report, so cycling phrases over it would promise progress
   // that is not happening; it keeps the static label and the shimmer only.
   const animating = running && !mechanical;
-  const label = sending
-    ? "正在提交"
+  const label = t(sending
+    ? "jobSubmitting"
     : job?.phase === "queued"
-      ? "等待当前步骤结束"
+      ? "jobQueued"
       : job?.phase === "running"
         ? mechanical
-          ? "正在折页"
-          : stage === "merge" ? "正在合并摘要" : "正在压缩"
-        : "手动模型压缩";
+          ? "jobFolding"
+          : stage === "merge" ? "waitingMerge1" : "waitingCompress1"
+        : "manualModel");
   const progress = !sending && job?.phase === "running" && Number.isInteger(job.completed) && Number.isInteger(job.total)
     && job.total > 1 && job.completed >= 0 && job.completed <= job.total
     ? { done: job.completed, total: job.total }
@@ -248,7 +287,7 @@ function CompactFooter({ state, sending, error, act }) {
   }, [armed]);
   // A new job (or a different session's state) disarms the pending confirmation.
   React.useEffect(() => { setArmed(false); }, [job?.phase]);
-  const foldLabel = armed ? "再点一次确认折页" : busy && mechanical ? "正在折页" : "手动机械压缩";
+  const foldLabel = t(armed ? "foldConfirm" : busy && mechanical ? "jobFolding" : "manualMechanical");
   const onFold = () => {
     if (sending || active) return;
     if (confirmFold && !armed) {
@@ -260,7 +299,7 @@ function CompactFooter({ state, sending, error, act }) {
     void act("mechanical");
   };
 
-  return h("div", { className: "dsh-cs-content", "data-phase": sending ? "sending" : job?.phase ?? "idle" },
+  return h("div", { className: "dsh-cs-content", lang: language, "data-phase": sending ? "sending" : job?.phase ?? "idle" },
     h("button", {
       className: "dsh-cs-button dsh-cs-primary dsh-cs-compact",
       type: "button",
@@ -275,7 +314,7 @@ function CompactFooter({ state, sending, error, act }) {
         style: { "--dsh-cs-fill": `${Math.round((progress.done / progress.total) * 100)}%` }
       }) : null,
       h("span", { className: "dsh-cs-button-status", "aria-hidden": "true" },
-        animating ? h(WaitingCopy, { key: stage, stage }) : h("span", { className: "dsh-cs-label" }, label + (busy ? "…" : "")),
+        animating ? h(WaitingCopy, { key: stage, phrases }) : h("span", { className: "dsh-cs-label" }, label + (busy ? "…" : "")),
         progress ? h("span", { className: "dsh-cs-progress" }, ` ${progress.done}/${progress.total}`) : null
       ),
       h("span", { className: "dsh-cs-sr-status", role: "status", "aria-live": "polite", "aria-atomic": "true" },
@@ -293,9 +332,7 @@ function CompactFooter({ state, sending, error, act }) {
       // Marks this button as the job that is running, so the stylesheet can tint
       // it without also lighting up the model button.
       "data-fold": mechanical && job?.phase === "running" ? "1" : undefined,
-      title: armed
-        ? "再点一次把旧历史换成短卡，不可恢复"
-        : "机械折页：把旧历史换成短卡，不调模型，不花 token" + (confirmFold ? "（需再点一次确认）" : ""),
+      title: t(armed ? "foldArmedTitle" : confirmFold ? "foldConfirmTitle" : "foldTitle"),
       onClick: onFold
     },
       h("span", { className: "dsh-cs-button-status", "aria-hidden": "true" },
@@ -303,7 +340,7 @@ function CompactFooter({ state, sending, error, act }) {
       ),
       h("span", { className: "dsh-cs-sr-status", role: "status", "aria-live": "polite" }, foldLabel)
     ),
-    armed ? h("div", { className: "dsh-cs-status", role: "status" }, "这会把旧历史换成短卡，不可恢复。再点一次确认。") : null,
+    armed ? h("div", { className: "dsh-cs-status", role: "status" }, t("foldWarning")) : null,
 
     !busy && job?.message ? h("div", { className: "dsh-cs-status dsh-cs-job-status", role: "status" },
       h("span", null, job.message,
@@ -311,28 +348,24 @@ function CompactFooter({ state, sending, error, act }) {
           ? ` ${Math.round(job.beforeTokens / 1000)}K → ${Math.round(job.afterTokens / 1000)}K`
           : "")) : null,
     state?.context?.corrected ? h("div", { className: "dsh-cs-status" },
-      state.context.reason === "invalid-usage"
-        ? "已排除异常历史用量，当前按消息和工具估算。"
-        : "已按新模型的上下文容量重新估算。") : null,
-    error ? h("div", { className: "dsh-cs-error", role: "alert" }, error) : null,
+      t(state.context.reason === "invalid-usage" ? "contextInvalidUsage" : "contextModelChanged")) : null,
+    error ? h("div", { className: "dsh-cs-error", role: "alert" }, renderCompactCopy(t, error)) : null,
     // The model button names the model path, so it never folds and this warning is
     // about the *official* fallback that takes over when no model is configured.
     // The old condition also required `engine !== "ledger"`, but `engine` is
     // `chooseFor`'s answer — already `ledger` in exactly the case that needed the
     // warning — so it could never render.
     state && noModel
-      ? h("div", { className: "dsh-cs-status" }, engine === "ledger"
-          ? "未选择压缩模型，且压缩引擎为「机械」：自动压缩会做本地折页。上面的「手动模型压缩」仍会走官方摘要器。"
-          : "未选择压缩模型：「手动模型压缩」会走官方摘要器（用当前对话的模型）。官方失败后没有救援模型可接手，届时会提示你选择压缩模型。")
+      ? h("div", { className: "dsh-cs-status" }, t(engine === "ledger" ? "noModelMechanical" : "noModelFallback"))
       : null,
-    state && !state.available ? h("div", { className: "dsh-cs-status" }, "当前会话的 Compact 后端尚未就绪。") : null,
+    state && !state.available ? h("div", { className: "dsh-cs-status" }, t("sessionUnavailable")) : null,
     job?.phase === "failed" ? h("div", { className: "dsh-cs-actions" },
-      h("button", { className: "dsh-cs-button", disabled: sending, onClick: () => void act("configured") }, "重试压缩模型"),
+      h("button", { className: "dsh-cs-button", disabled: sending, onClick: () => void act("configured") }, t("retryModel")),
       current ? h("button", { className: "dsh-cs-button", disabled: sending, onClick: () => void act("current") },
-        `本次使用 ${current.model} · ${current.reasoningEffort || "默认推理"}`) : null
+        t("useCurrentModel", { model: current.model, effort: current.reasoningEffort || t("defaultReasoning") })) : null
     ) : null,
     active || job?.phase === "failed"
-      ? h("button", { className: "dsh-cs-button", disabled: sending, onClick: () => void act("cancel") }, "取消")
+      ? h("button", { className: "dsh-cs-button", disabled: sending, onClick: () => void act("cancel") }, t("cancel"))
       : null
   );
 }
@@ -398,6 +431,7 @@ function FoldBoltIcon(props) {
  * subsystem keeps both recognisable instead of interleaving thirteen fields.
  */
 function SettingsPanel() {
+  const { t, language } = useCompactLocale();
   // The trigger tab opens first: it is where the engine choice now lives, and that
   // choice decides which of the other tabs' settings can have any effect.
   const [tab, setTab] = React.useState("trigger");
@@ -447,7 +481,7 @@ function SettingsPanel() {
       // The Host owns the length options; the page only renders them.
       setSizes(modelList.sizes ?? []);
     }).catch((error) => {
-      if (!abort.signal.aborted) setMessage(error.message);
+      if (!abort.signal.aborted) setMessage(compactErrorCopy(error));
     });
     return () => abort.abort();
   }, []);
@@ -460,7 +494,7 @@ function SettingsPanel() {
     if (config?.provider && config.model) {
       api(`?provider=${encodeURIComponent(config.provider)}&model=${encodeURIComponent(config.model)}`, undefined, abort.signal)
         .then((value) => { if (!abort.signal.aborted) setEfforts(value.efforts ?? []); })
-        .catch((error) => { if (!abort.signal.aborted) setMessage(error.message); });
+        .catch((error) => { if (!abort.signal.aborted) setMessage(compactErrorCopy(error)); });
     }
     return () => abort.abort();
   }, [config?.provider, config?.model]);
@@ -519,10 +553,10 @@ function SettingsPanel() {
   const noticeTimer = React.useRef(undefined);
 
   /** Replace the status line, and clear a success notice on its own after a moment. */
-  const notice = (text, options = {}) => {
+  const notice = (key, options = {}) => {
     if (noticeTimer.current !== undefined) clearTimeout(noticeTimer.current);
     noticeTimer.current = undefined;
-    setMessage(text);
+    setMessage({ key });
     setMessageFailed(false);
     if (options.fade) {
       noticeTimer.current = setTimeout(() => {
@@ -540,10 +574,10 @@ function SettingsPanel() {
    * believe a rejected edit was stored. It stays on screen until the next edit
    * replaces it — no fade, because it is not an acknowledgement.
    */
-  const warn = (text) => {
+  const warn = (error) => {
     if (noticeTimer.current !== undefined) clearTimeout(noticeTimer.current);
     noticeTimer.current = undefined;
-    setMessage(text);
+    setMessage({ key: "settingsSaveFailed", detail: compactErrorCopy(error) });
     setMessageFailed(true);
   };
 
@@ -561,12 +595,12 @@ function SettingsPanel() {
         // the round trip — the exact race a Save button never had to face.
         if (editSeq.current === sentSeq) {
           setState((previous) => ({ ...previous, config: value.config }));
-          notice("已自动保存", { fade: true });
+          notice("settingsSaved", { fade: true });
         }
       } catch (error) {
         // A rejected value must stay visible: the Host refuses half-configured model
         // pairs, and silently keeping the old value would look like the edit worked.
-        warn("未保存：" + (error instanceof Error ? error.message : String(error)));
+        warn(error);
       } finally {
         setSaving(false);
       }
@@ -600,7 +634,7 @@ function SettingsPanel() {
       clearTimeout(noticeTimer.current);
       noticeTimer.current = undefined;
     }
-    setMessage("保存中…");
+    setMessage({ key: "settingsSaving" });
     if (saveTimer.current !== undefined) clearTimeout(saveTimer.current);
     saveTimer.current = setTimeout(() => {
       saveTimer.current = undefined;
@@ -616,7 +650,7 @@ function SettingsPanel() {
       setHealthBusy(false);
     }, (error) => {
       setHealth(undefined);
-      setHealthError(error?.message || "读取失败");
+      setHealthError(compactErrorCopy(error, "loadFailed"));
       setHealthBusy(false);
     });
   };
@@ -641,10 +675,10 @@ function SettingsPanel() {
       setHealth(value);
       setHealthError("");
       setResetBusy(false);
-      notice("记录已清除", { fade: true });
+      notice("diagCleared", { fade: true });
     }, (error) => {
       setResetBusy(false);
-      setHealthError(error?.message || "清除失败");
+      setHealthError(compactErrorCopy(error, "diagResetFailed"));
     });
   };
 
@@ -686,7 +720,7 @@ function SettingsPanel() {
     }, (error) => {
       setProbeResults((previous) => ({
         ...previous,
-        [which]: { ok: false, error: error?.message || "测试失败", ms: 0 }
+        [which]: { ok: false, errorCopy: compactErrorCopy(error, "probeFailed"), ms: 0 }
       }));
       setProbing("");
     });
@@ -715,7 +749,7 @@ function SettingsPanel() {
       setPreview(value);
       setPreviewBusy(false);
     }, (error) => {
-      setPreview({ error: error?.message || "读取失败" });
+      setPreview({ errorCopy: compactErrorCopy(error, "loadFailed") });
       setPreviewBusy(false);
     });
   };
@@ -734,11 +768,13 @@ function SettingsPanel() {
   // `undefined` throws on the first field read — which React answers by
   // unmounting the section, so the settings entry disappears with no message.
   if (!config) {
-    return h("div", { className: "dsh-ledger-root" },
+    return h("div", { className: "dsh-ledger-root", lang: language },
       h("div", { className: "dsh-ledger-title" },
         h("span", { className: "dsh-ledger-title-icon", "aria-hidden": "true" }, h(FoldBoltIcon)),
-        h("h2", null, "压缩管理")),
-      h("p", { className: "dsh-ledger-muted" }, message || "正在读取设置…")
+        h("h2", null, t("title")), null),
+      h("p", { className: "dsh-ledger-muted" }, t("settingsDescription")),
+      h(LanguagePicker),
+      h("p", { className: "dsh-ledger-muted" }, renderCompactCopy(t, message) || t("settingsLoading"))
     );
   }
 
@@ -789,34 +825,34 @@ function SettingsPanel() {
     onClick: () => void runProbe(which)
   },
     probing === which
-      ? h("span", null, "测试中…")
+      ? h("span", null, t("probeTesting"))
       : h("span", null, label, h("em", { className: "dsh-ledger-probe-sub" }, subtitle))
   );
 
   const probeResult = (which) => {
     const result = probeResults[which];
     if (!result) return null;
-    const elapsed = formatMs(result.ms);
+    const elapsed = formatMs(result.ms, t);
     return h("div", {
       className: "dsh-ledger-probe-result",
       "data-ok": result.ok ? "1" : "0"
     },
       h("div", { className: "dsh-ledger-probe-line" },
-        h("span", { className: "dsh-ledger-probe-verdict" }, result.ok ? "通过" : "失败"),
+        h("span", { className: "dsh-ledger-probe-verdict" }, t(result.ok ? "probePassed" : "probeDidNotPass")),
         result.ok ? h("span", { className: "dsh-ledger-probe-ms" }, elapsed) : null,
-        result.size ? h("span", { className: "dsh-ledger-probe-dim" }, "长度 " + result.size) : null
+        result.size ? h("span", { className: "dsh-ledger-probe-dim" }, t("probeResultSize", { size: result.size })) : null
       ),
       result.ok
         ? h("div", { className: "dsh-ledger-probe-detail" },
             [
-              result.inputTokens !== undefined ? `输入 ${result.inputTokens} tok` : null,
-              result.outputTokens !== undefined ? `输出 ${result.outputTokens} tok` : null,
-              result.chars ? `摘要 ${result.chars} 字符` : null,
-              result.reasoningEffort ? `reasoning ${result.reasoningEffort}` : null
+              result.inputTokens !== undefined ? t("probeInput", { tokens: result.inputTokens }) : null,
+              result.outputTokens !== undefined ? t("probeOutput", { tokens: result.outputTokens }) : null,
+              result.chars ? t("probeSummary", { chars: result.chars }) : null,
+              result.reasoningEffort ? t("probeReasoning", { effort: result.reasoningEffort }) : null
             ].filter(Boolean).join(" · ")
           )
         : h("div", { className: "dsh-ledger-probe-detail" },
-            (result.phase ? `[${result.phase}] ` : "") + (result.error || "未知错误")
+            (result.phase ? `[${result.phase}] ` : "") + (renderCompactCopy(t, result.errorCopy) || result.error || t("probeUnknownError"))
           ),
       result.ok && result.preview
         ? h("div", { className: "dsh-ledger-probe-preview" }, result.preview)
@@ -837,50 +873,50 @@ function SettingsPanel() {
     // cannot be made — the row is gone, not merely uneditable.
     engineChoice(config) === "ledger"
       ? h("p", { className: "dsh-ledger-muted" },
-          "压缩引擎选了「机械」：自动压缩由本地折页接管，下面这些模型设置只在手动模型压缩与官方 /compact 时才会用到该模型。")
-      : row("replace", "压缩方式",
+          t("modeMechanicalHint"))
+      : row("replace", t("mode"),
           config?.mode === "direct"
-            ? "直接使用备用模型 1，失败后切备用模型 2，官方摘要器不参与。自动压缩和「手动模型压缩」都按这个走。"
-            : `先由官方摘要器处理，连续失败 ${config?.rescueAfterFailures ?? 2} 次后交给备用模型 1，再失败才切备用模型 2。自动压缩和「手动模型压缩」都按这个走。`,
+            ? t("modeDirectHint")
+            : t("modeRescueHint", { count: config?.rescueAfterFailures ?? 2 }),
           h("select", {
             className: "dsh-ledger-select",
             value: config?.mode ?? "rescue",
             onChange: (event) => patch({ mode: event.target.value })
           },
-            h("option", { value: "rescue" }, "官方优先，失败后救援"),
-            h("option", { value: "direct" }, "直接使用备用模型")
+            h("option", { value: "rescue" }, t("modeRescue")),
+            h("option", { value: "direct" }, t("modeDirect"))
           )),
     // The rescue count belongs to `mode: rescue` only, so it sits directly under the
     // select that chooses it, and disappears with the select it depends on.
     engineChoice(config) !== "ledger" && config?.mode !== "direct"
-      ? number("gauge", "救援前官方失败次数",
-          `官方摘要器连续失败到这一次数，才交给备用模型 1。自动压缩与「手动模型压缩」共用这个计数。每次失败都是一次完整请求，调到 1 可以少花一次。`,
-          "rescueAfterFailures", { min: 1, max: 5, step: 1, suffix: "次", fallback: 2 })
+      ? number("gauge", t("rescueFailures"),
+          t("rescueFailuresHint"),
+          "rescueAfterFailures", { min: 1, max: 5, step: 1, suffix: t("rescueCountUnit"), fallback: 2 })
       : null,
-    row("bolt", "备用模型 1",
-      "真正负责压缩的模型。超长历史自动分块，保留近期消息和原始记录。",
+    row("bolt", t("backupModel1"),
+      t("backupModel1Hint"),
       h("select", {
         className: "dsh-ledger-select dsh-ledger-select-wide",
         value: selected,
-          "aria-label": "压缩模型",
+          "aria-label": t("compactionModel"),
         onChange: (event) => {
           const [provider, model] = event.target.value ? JSON.parse(event.target.value) : ["", ""];
           patch({ provider, model, reasoningEffort: "" });
         }
       },
-        h("option", { value: "" }, "请选择模型"),
+        h("option", { value: "" }, t("chooseModel")),
         models.map((model) => h("option", {
           key: JSON.stringify([model.provider, model.id]),
           value: JSON.stringify([model.provider, model.id])
         }, `${model.name} · ${model.provider}`))
       )),
-    row("gauge", "备用模型 1 · Reasoning level", null,
+    row("gauge", t("backupModel1Reasoning"), null,
       h("select", {
         className: "dsh-ledger-select",
         value: config?.reasoningEffort ?? "",
           onChange: (event) => patch({ reasoningEffort: event.target.value })
       },
-        h("option", { value: "" }, "模型默认"),
+        h("option", { value: "" }, t("modelDefault")),
         efforts.map((effort) => h("option", { key: effort.id, value: effort.id }, effort.name))
       )),
 
@@ -888,33 +924,33 @@ function SettingsPanel() {
     // Model 2 exists because a summarizer can fail for reasons the plugin cannot
     // control (rate limit, truncated output, provider outage). Retrying the same
     // model would hit the same wall, so the second attempt needs a different one.
-    row("replace", "备用模型 2",
+    row("replace", t("backupModel2"),
       config?.fallbackModel
-        ? `备用模型 1 失败后自动改用 ${config.fallbackProvider}/${config.fallbackModel}。`
-        : "留空表示不启用：备用模型 1 失败就按失败处理，不会换模型重试。",
+        ? t("fallbackConfigured", { provider: config.fallbackProvider, model: config.fallbackModel })
+        : t("fallbackUnconfigured"),
       h("select", {
         className: "dsh-ledger-select dsh-ledger-select-wide",
         value: fallbackSelected,
-          "aria-label": "备用压缩模型",
+          "aria-label": t("fallbackCompactionModel"),
         onChange: (event) => {
           const [provider, model] = event.target.value ? JSON.parse(event.target.value) : ["", ""];
           patch({ fallbackProvider: provider, fallbackModel: model, fallbackReasoningEffort: "" });
         }
       },
-        h("option", { value: "" }, "不启用备用模型"),
+        h("option", { value: "" }, t("fallbackDisabled")),
         models.map((model) => h("option", {
           key: JSON.stringify([model.provider, model.id]),
           value: JSON.stringify([model.provider, model.id])
         }, `${model.name} · ${model.provider}`))
       )),
     config?.fallbackModel
-      ? row("gauge", "备用模型 2 · Reasoning level", null,
+      ? row("gauge", t("backupModel2Reasoning"), null,
           h("select", {
             className: "dsh-ledger-select",
             value: config?.fallbackReasoningEffort ?? "",
                   onChange: (event) => patch({ fallbackReasoningEffort: event.target.value })
           },
-            h("option", { value: "" }, "模型默认"),
+            h("option", { value: "" }, t("modelDefault")),
             fallbackEfforts.map((effort) => h("option", { key: effort.id, value: effort.id }, effort.name))
           ))
       : null,
@@ -928,25 +964,25 @@ function SettingsPanel() {
     h("div", { className: "dsh-ledger-probe" },
       h("div", { className: "dsh-ledger-probe-head" },
         h(SettingIcon, { name: "pulse", size: 13 }),
-        h("span", { className: "dsh-ledger-probe-title" }, "连通性测试"),
-        h("span", { className: "dsh-ledger-probe-note" }, "真实压缩请求；大档会花掉可观的 token")
+        h("span", { className: "dsh-ledger-probe-title" }, t("probeTitle")),
+        h("span", { className: "dsh-ledger-probe-note" }, t("probeHint"))
       ),
       h("div", { className: "dsh-ledger-probe-controls" },
-        h("label", { className: "dsh-ledger-probe-label" }, "测试长度"),
+        h("label", { className: "dsh-ledger-probe-label" }, t("probeSize")),
         h("select", {
           className: "dsh-ledger-select",
           value: probeSize,
           disabled: probing !== "",
-          "aria-label": "测试长度",
+          "aria-label": t("probeSize"),
           onChange: (event) => setProbeSize(event.target.value)
         },
-          (sizes.length ? sizes : [{ id: "tiny", label: "极小（≈200 tok）" }]).map((size) =>
-            h("option", { key: size.id, value: size.id }, size.label))
+          (sizes.length ? sizes : [{ id: "tiny", label: t("probeTiny") }]).map((size) =>
+            h("option", { key: size.id, value: size.id }, size.labels?.[language] ?? size.label))
         )
       ),
       h("div", { className: "dsh-ledger-probe-buttons" },
-        probeButton("1", "测试模型 1", config?.model ? `${config.provider}/${config.model}` : "未配置"),
-        probeButton("2", "测试模型 2", config?.fallbackModel ? `${config.fallbackProvider}/${config.fallbackModel}` : "未配置")
+        probeButton("1", t("probeModel1"), config?.model ? `${config.provider}/${config.model}` : t("probeUnconfigured")),
+        probeButton("2", t("probeModel2"), config?.fallbackModel ? `${config.fallbackProvider}/${config.fallbackModel}` : t("probeUnconfigured"))
       ),
       probeResult("1"),
       probeResult("2")
@@ -954,19 +990,19 @@ function SettingsPanel() {
   );
 
   const ingressPane = h("div", { className: "dsh-ledger-tabpane" },
-    toggle("ingress", "入境定形",
-      "只裁当前回合紧邻上一步、还没发送的大 tool_result；已发送前缀逐字节不动。", "ingress"),
-    toggle("image", "允许密图",
-      "主模型 inputModalities 含 image，且图比原文更省时，才把头段渲染成点阵 PNG。", "snapImages"),
-    number("gauge", "入境阈值", "超过这个量才摘录或贴图。", "minSnapTokens", { min: 200, max: 200000, step: 100, suffix: "tok", fallback: 3000 }),
-    number("image", "传图像素预算",
-      "必须与 llm-deepseek 的 imagePixelBudget 一致（默认 640000）。画大了会被请求管线缩小，细节就没了。",
+    toggle("ingress", t("shaping"),
+      t("shapingHint"), "ingress"),
+    toggle("image", t("snapImages"),
+      t("snapImagesHint"), "snapImages"),
+    number("gauge", t("shapingThreshold"), t("shapingThresholdHint"), "minSnapTokens", { min: 200, max: 200000, step: 100, suffix: "tok", fallback: 3000 }),
+    number("image", t("imagePixelBudget"),
+      t("imagePixelBudgetHint"),
       "imagePixelBudget", { min: 200000, max: 4000000, step: 10000, suffix: "px", fallback: 640000 }),
-    number("percent", "密图节省", "摘录 + 估图 token ≤ 原文的这个比例，才贴 PNG。", "savingsRatio", { min: 5, max: 100, step: 1, suffix: "%", fallback: 85, scale: 100 }),
+    number("percent", t("imageSavingsRatio"), t("imageSavingsRatioHint"), "savingsRatio", { min: 5, max: 100, step: 1, suffix: "%", fallback: 85, scale: 100 }),
     // The confirm toggle belongs with the mechanical half: it guards the manual fold
     // button, which is a ledger feature, not a model one. It was on the model tab
     // only because the fold tab used to hold it.
-    toggle("shield", "折页二次确认", "「手动机械压缩」要再点一次；关掉则单击立即折页。", "confirmFold"),
+    toggle("shield", t("confirmFold"), t("confirmFoldHint"), "confirmFold"),
   );
 
   // The fold tab is gone: everything it held described the same two decisions the
@@ -975,7 +1011,7 @@ function SettingsPanel() {
   const diagPane = h("div", { className: "dsh-ledger-tabpane" },
     h("div", { className: "dsh-ledger-diag-head" },
       h("button", { type: "button", className: "dsh-ledger-btn", disabled: healthBusy, onClick: loadHealth },
-        h(SettingIcon, { name: "pulse", size: 13 }), healthBusy ? "读取中…" : "刷新"),
+        h(SettingIcon, { name: "pulse", size: 13 }), t(healthBusy ? "diagLoading" : "diagRefresh")),
       h("button", {
         type: "button",
         className: "dsh-ledger-btn",
@@ -983,27 +1019,23 @@ function SettingsPanel() {
         // once removed, and there is no undo to fall back on.
         "data-armed": resetArmed ? "1" : undefined,
         disabled: resetBusy,
-        title: resetArmed
-          ? "再点一次清空全部历史记录，不可恢复"
-          : "清空所有累计记录，包括磁盘上的统计文件",
+        title: t(resetArmed ? "diagResetArmedTitle" : "diagResetTitle"),
         onClick: resetStats
       },
         h(SettingIcon, { name: "trash", size: 13 }),
-        resetBusy ? "清除中…" : resetArmed ? "再点一次确认清除" : "清除记录"),
+        t(resetBusy ? "diagResetting" : resetArmed ? "diagResetArmed" : "diagReset")),
       health ? h("span", { className: "dsh-ledger-ver" }, "v" + health.version) : null
     ),
-    healthError ? h("div", { className: "dsh-ledger-note", "data-error": true }, healthError) : null,
-    health ? h(DiagGroups, { health }) : h("p", { className: "dsh-ledger-muted" }, "点“刷新”读取 Host 端计数：入境整形、两种压缩策略各自的次数。"),
+    healthError ? h("div", { className: "dsh-ledger-note", "data-error": true }, renderCompactCopy(t, healthError)) : null,
+    health ? h(DiagGroups, { health }) : h("p", { className: "dsh-ledger-muted" }, t("diagRefreshHint")),
     health && health.ingress.lastError
-      ? h("div", { className: "dsh-ledger-note", "data-error": true }, "最近错误：" + health.ingress.lastError)
+      ? h("div", { className: "dsh-ledger-note", "data-error": true }, t("diagLastError", { detail: health.ingress.lastError }))
       : null,
     // The fold-card sample used to sit here, left over from the fold tab that was
     // removed. It was reference material rather than a reading, so it went with
     // that tab: what remains on this tab is the live counters and the commands.
     h("p", { className: "dsh-ledger-muted" },
-      "命令：/compact-manager ledger|saviour|auto → 立即用该引擎压缩一次；"
-      + "/compact-manager status → 打印当前生效的触发点。"
-      + "（mechanical 可作为 ledger 的别名）")
+      t("diagCommands"))
   );
 
 
@@ -1014,18 +1046,19 @@ function SettingsPanel() {
 
   const panes = { model: modelPane, trigger: triggerPane, ingress: ingressPane, diag: diagPane };
 
-  return h("div", { className: "dsh-ledger-root" },
+  return h("div", { className: "dsh-ledger-root", lang: language },
     h("div", { className: "dsh-ledger-title" },
       h("span", { className: "dsh-ledger-title-icon", "aria-hidden": "true" }, h(FoldBoltIcon)),
-      h("h2", null, "压缩管理"),
+      h("h2", null, t("title")),
       health ? h("span", { className: "dsh-ledger-ver" }, "v" + health.version) : null
     ),
-    h("p", { className: "dsh-ledger-muted" }, "独立模型压缩 + 本地机械折页。入境定形在工具结果进模型前定形，折页把旧历史换成短卡，两者都不改写已发送的前缀。"),
+    h("p", { className: "dsh-ledger-muted" }, t("settingsDescription")),
+    h(LanguagePicker),
     h(TabBar, { tabs: [
-      { id: "trigger", label: "自动压缩", icon: "gauge" },
-      { id: "model", label: "模型", icon: "model" },
-      { id: "ingress", label: "机械", icon: "ingress" },
-      { id: "diag", label: "状态", icon: "pulse", badge: health && health.ingress.ok === false ? "!" : undefined }
+      { id: "trigger", label: t("tabTrigger"), icon: "gauge" },
+      { id: "model", label: t("tabModel"), icon: "model" },
+      { id: "ingress", label: t("tabMechanical"), icon: "ingress" },
+      { id: "diag", label: t("tabDiagnostics"), icon: "pulse", badge: health && health.ingress.ok === false ? "!" : undefined }
     ], active: tab, onSelect: setTab }),
     panes[tab],
     message
@@ -1034,7 +1067,7 @@ function SettingsPanel() {
           // A rejected write must not look like the "已自动保存" acknowledgement.
           "data-error": messageFailed ? true : undefined,
           role: "status"
-        }, message)
+        }, renderCompactCopy(t, message))
       : null
   );
 }
@@ -1111,8 +1144,8 @@ function NumberField({ icon, label, hint, value, disabled, options, onCommit }) 
  * strategy. Neither branch depends on `ENGINES` order.
  */
 const ENGINE_CHOICES = [
-  ["ledger", "机械"],
-  ["saviour", "模型"]
+  ["ledger", "tabMechanical"],
+  ["saviour", "tabModel"]
 ];
 
 /** Which of the two buttons a config selects. */
@@ -1127,10 +1160,10 @@ function enginePatch(choice) {
     : { replaceDefault: false, engine: "saviour" };
 }
 
-function EngineChoice({ config, onPick }) {
+function EngineChoice({ config, onPick, t }) {
   const active = engineChoice(config);
-  return h("span", { className: "dsh-ledger-seg", role: "group", "aria-label": "压缩引擎" },
-    ENGINE_CHOICES.map(([value, text]) => h("button", {
+  return h("span", { className: "dsh-ledger-seg", role: "group", "aria-label": t("engine") },
+    ENGINE_CHOICES.map(([value, key]) => h("button", {
       key: value,
       type: "button",
       className: "dsh-ledger-seg-btn",
@@ -1138,16 +1171,16 @@ function EngineChoice({ config, onPick }) {
       "aria-pressed": active === value,
       disabled: active === value,
       onClick: () => onPick(enginePatch(value))
-    }, text))
+    }, t(key)))
   );
 }
 
 /** The row this control renders. It is the only place that decides who does the
  *  automatic compaction; `压缩方式` below only refines the model branch. */
-function engineRow(row, config, patch) {
-  return row("replace", "压缩引擎",
-    "决定自动压缩走哪条路：机械＝本地折页接管，不调模型、不花 token；模型＝由压缩模型参与，具体是「官方优先失败后救援」还是「直接用模型」由下方「压缩方式」决定。手动按钮不受它影响：「手动模型压缩」永远走模型路径（具体按「压缩方式」），「手动机械压缩」永远折页。",
-    h(EngineChoice, { config, onPick: patch }));
+function engineRow(row, config, patch, t) {
+  return row("replace", t("engine"),
+    t("engineHint"),
+    h(EngineChoice, { config, onPick: patch, t }));
 }
 
 /**
@@ -1163,6 +1196,8 @@ function engineRow(row, config, patch) {
  * copy of the formula, so what the page promises is what the engine enforces.
  */
 function TriggerPane({ config, patch, saving, preview, previewBusy, loadPreview, toggle, number, row }) {
+  const t = useCompactLocale().t;
+  const error = renderCompactCopy(t, preview?.errorCopy) || preview?.error;
   const spec = preview?.spec;
   const known = spec?.known === true;
   const cappedByHeadroom = spec?.cappedBy === "headroom";
@@ -1176,43 +1211,43 @@ function TriggerPane({ config, patch, saving, preview, previewBusy, loadPreview,
 
   return h("div", { className: "dsh-ledger-tabpane" },
     h("p", { className: "dsh-ledger-muted" },
-      "引擎决定由谁压缩，下面的数值决定什么时候压缩。改动即时生效并自动保存，下面的结果同步重算。"),
+      t("triggerIntro")),
 
     // The engine choice leads this tab: it decides whether the threshold numbers
     // below are even consulted (the mechanical fold schedules itself), so putting it
     // after them would state the numbers first and their precondition second.
-    engineRow(row, config, patch),
+    engineRow(row, config, patch, t),
 
-    toggle("pulse", "接管自动压缩阈值", 
-      "开启：用本页的数值判断何时压缩（默认值与官方一致，所以不改也不会变）。关闭：完全沿用 compaction-basic 自带配置。",
+    toggle("pulse", t("triggerOverride"),
+      t("triggerOverrideHint"),
       "thresholdOverride"),
 
-    number("gauge", "触发线比例",
-      "上下文用到窗口的这个比例就触发压缩。但 headroom 是绝对值，窗口较小时它会更早生效，实际触发点总以右侧算出的为准。",
+    number("gauge", t("triggerRatio"),
+      t("triggerRatioHint"),
       "thresholdRatio", { min: 10, max: 95, step: 1, suffix: "%", fallback: 80, scale: 100 }),
 
-    number("percent", "预留空间 headroom",
-      "必须空着不用的 token 数，留给系统提示词变动和下一轮增长。固定 65536 在 1M 窗口只占 6.5%，在 131K 窗口会占掉一半——小窗口提前压缩就是它造成的。",
+    number("percent", t("triggerHeadroom"),
+      t("triggerHeadroomHint"),
       "headroomTokens", { min: 0, max: 400000, step: 1024, suffix: "tok", fallback: 65536 }),
 
-    number("list", "保留原文 retain",
-      "压缩后最近的这部分原文逐字保留，只压更早的。按消息预算（窗口 − 输出预留）算，不是按窗口。必须明显小于触发线，否则保留段会吞掉整个可压区域。",
+    number("list", t("triggerRetain"),
+      t("triggerRetainHint"),
       "retainRatio", { min: 2, max: 50, step: 1, suffix: "%", fallback: 16, scale: 100 }),
 
     h("div", { className: "dsh-ledger-result" },
       h("div", { className: "dsh-ledger-result-head" },
         h("span", { className: "dsh-ledger-result-title" },
-          h(SettingIcon, { name: "pulse", size: 13 }), "算出的触发点"),
-        previewBusy ? h("span", { className: "dsh-ledger-ver" }, "计算中…") : null
+          h(SettingIcon, { name: "pulse", size: 13 }), t("triggerPreview")),
+        previewBusy ? h("span", { className: "dsh-ledger-ver" }, t("triggerCalculating")) : null
       ),
 
-      preview?.error
-        ? h("div", { className: "dsh-ledger-note", "data-error": true }, preview.error)
+      error
+        ? h("div", { className: "dsh-ledger-note", "data-error": true }, error)
         : null,
 
-      !config?.thresholdOverride && !preview?.error
+      !config?.thresholdOverride && !error
         ? h("p", { className: "dsh-ledger-muted" },
-            "接管开关已关闭，以下按本页数值试算；实际生效的是官方配置（默认 80% / 65536 / 16%）。")
+            t("triggerOverrideOff"))
         : null,
 
       known
@@ -1223,61 +1258,61 @@ function TriggerPane({ config, patch, saving, preview, previewBusy, loadPreview,
               h("span", { className: "dsh-ledger-big-pct" }, percent.toFixed(1) + "%")
             ),
             h("p", { className: "dsh-ledger-hint" },
-              "窗口 " + formatTokens(windowTokens) + " tok · 输出预留 " + formatTokens(spec.reservedTokens)
-              + " tok · 消息预算 " + formatTokens(spec.messageBudget) + " tok"),
+              t("triggerBudget", {
+                window: formatTokens(windowTokens),
+                reserved: formatTokens(spec.reservedTokens),
+                budget: formatTokens(spec.messageBudget)
+              })),
 
-            h("div", { className: "dsh-ledger-bar", title: `触发点 ${spec.thresholdTokens} tok` },
+            h("div", { className: "dsh-ledger-bar", title: t("triggerBarTitle", { tokens: spec.thresholdTokens }) },
               h("div", { className: "dsh-ledger-bar-fill", style: { width: Math.min(100, percent) + "%" } },
                 h("div", { className: "dsh-ledger-bar-retain", style: { width: retainShare + "%" } })
               )
             ),
             h("div", { className: "dsh-ledger-bar-legend" },
               h("span", null, h("i", { className: "dsh-ledger-swatch", "data-kind": "retain" }),
-                "保留原文 " + formatTokens(spec.retainTokens) + " tok"),
+                t("triggerRetainedTokens", { tokens: formatTokens(spec.retainTokens) })),
               h("span", null, h("i", { className: "dsh-ledger-swatch", "data-kind": "foldable" }),
-                "可压区域 " + formatTokens(Math.max(0, spec.thresholdTokens - spec.retainTokens)) + " tok")
+                t("triggerFoldableTokens", { tokens: formatTokens(Math.max(0, spec.thresholdTokens - spec.retainTokens)) }))
             ),
 
             h("div", { className: "dsh-ledger-calc" },
               h("div", { className: "dsh-ledger-calc-row", "data-win": cappedByHeadroom ? undefined : "1" },
-                h("code", null, "窗口 × " + (spec.thresholdRatio * 100).toFixed(0) + "%"),
+                h("code", null, t("triggerRatioFormula", { percent: (spec.thresholdRatio * 100).toFixed(0) })),
                 h("span", null, "= " + formatTokens(spec.byRatio) + " tok"),
-                cappedByHeadroom ? null : h("em", null, "← 采用")
+                cappedByHeadroom ? null : h("em", null, t("triggerApplied"))
               ),
               h("div", { className: "dsh-ledger-calc-row", "data-win": cappedByHeadroom ? "1" : undefined },
-                h("code", null, "消息预算 − headroom"),
+                h("code", null, t("triggerHeadroomFormula")),
                 h("span", null, "= " + formatTokens(spec.byHeadroom) + " tok"),
-                cappedByHeadroom ? h("em", null, "← 采用") : null
+                cappedByHeadroom ? h("em", null, t("triggerApplied")) : null
               ),
               h("div", { className: "dsh-ledger-calc-note" },
                 cappedByHeadroom
-                  ? "headroom 是绝对值，在这个窗口里它比触发线更紧，所以实际触发点被它压低到 "
-                    + percent.toFixed(1) + "%。"
-                  : "窗口足够大，headroom 让位于触发线比例，实际触发点就是 "
-                    + (spec.thresholdRatio * 100).toFixed(0) + "%。")
+                  ? t("triggerHeadroomWins", { percent: percent.toFixed(1) })
+                  : t("triggerRatioWins", { percent: (spec.thresholdRatio * 100).toFixed(0) }))
             ),
 
             spec.retainClamped
               ? h("div", { className: "dsh-ledger-note", "data-error": true },
-                  "保留比例 " + (spec.retainRatio * 100).toFixed(0) + "% 会让保留段达到或超过触发点，"
-                  + "每次压缩都会找不到可安全压缩的区域。已自动下调为 " + formatTokens(spec.retainTokens) + " tok。")
+                  t("triggerRetainClamped", { percent: (spec.retainRatio * 100).toFixed(0), tokens: formatTokens(spec.retainTokens) }))
               : null
           )
-        : h("p", { className: "dsh-ledger-muted", "data-error": preview?.error ? undefined : true },
-            preview?.error ? "" : spec?.reason === "no-window"
-              ? "当前会话还没有路由过的模型，无法得到上下文窗口。先发一条消息，或先在别处选好模型。"
+        : h("p", { className: "dsh-ledger-muted", "data-error": error ? undefined : true },
+            error ? "" : spec?.reason === "no-window"
+              ? t("triggerNoWindow")
               : spec?.reason === "headroom-over-budget"
-                ? "预留空间 " + formatTokens(spec.headroomTokens) + " 已吃满消息预算 " + formatTokens(spec.messageBudget) + " tok，永远不会压缩。请调小 headroom。"
+                ? t("triggerHeadroomOverBudget", { headroom: formatTokens(spec.headroomTokens), budget: formatTokens(spec.messageBudget) })
                 : spec?.reason === "reserved-over-window"
-                  ? "输出预留 " + formatTokens(spec.reservedTokens) + " 已超过窗口 " + formatTokens(spec.contextWindow) + " tok。"
-                  : "正在读取…"),
+                  ? t("triggerReservedOverWindow", { reserved: formatTokens(spec.reservedTokens), window: formatTokens(spec.contextWindow) })
+                  : t("triggerLoading")),
 
       preview?.model
-        ? h("p", { className: "dsh-ledger-muted" }, "按当前模型计价：" + preview.model.provider + "/" + preview.model.model)
+        ? h("p", { className: "dsh-ledger-muted" }, t("triggerCurrentModel", { provider: preview.model.provider, model: preview.model.model }))
         : null
     ),
 
-    h("p", { className: "dsh-ledger-muted" }, "命令：/compact-manager status 会打印当前生效的触发点。"),
+    h("p", { className: "dsh-ledger-muted" }, t("triggerCommand")),
   );
 }
 
@@ -1297,12 +1332,13 @@ function TriggerPane({ config, patch, saving, preview, previewBusy, loadPreview,
  * indistinguishable from "broken" without a hint.
  */
 function DiagGroups({ health }) {
+  const { t, language } = useCompactLocale();
   const shaping = health.shaping ?? health.ingress ?? {};
   const model = health.compaction?.model ?? {};
   const mechanical = health.compaction?.mechanical ?? {};
   const lastRun = model.lastBefore || model.lastAfter
     ? `${formatTokens(model.lastBefore)} → ${formatTokens(model.lastAfter)} tok`
-    : "尚未运行";
+    : t("diagNeverRun");
 
   // The model that answered the most recent run, plus when. Rendered as a full-width
   // row rather than a cell because a provider/model pair plus a timestamp does not fit
@@ -1311,9 +1347,9 @@ function DiagGroups({ health }) {
   const last = model.last ?? {};
   const lastModelLabel = last.provider && last.model
     ? `${last.provider}/${last.model}` + (last.reasoningEffort ? ` · ${last.reasoningEffort}` : "")
-    : "尚未运行";
+    : t("diagNeverRun");
   const lastModelNote = last.at
-    ? new Date(last.at).toLocaleString()
+    ? new Date(last.at).toLocaleString(language)
     : "";
 
   // The fold has no model to name, so its "最近一次" row shows the span and the
@@ -1321,8 +1357,8 @@ function DiagGroups({ health }) {
   // different state from "folded, but the numbers were lost".
   const lastFold = mechanical.lastBefore || mechanical.lastAfter
     ? `${formatTokens(mechanical.lastBefore)} → ${formatTokens(mechanical.lastAfter)} tok`
-    : "尚未运行";
-  const lastFoldNote = mechanical.lastAt ? new Date(mechanical.lastAt).toLocaleString() : "";
+    : t("diagNeverRun");
+  const lastFoldNote = mechanical.lastAt ? new Date(mechanical.lastAt).toLocaleString(language) : "";
 
   // The group holds two different ways of saving tokens locally — folding old
   // history into a short card, and reshaping oversized tool results — and 共省 is
@@ -1332,96 +1368,96 @@ function DiagGroups({ health }) {
 
   return h("div", { className: "dsh-ledger-diag-groups" },
     h("div", { className: "dsh-ledger-diag-group", "data-kind": "model" },
-      h(DiagGroupHead, { title: "模型压缩", note: "调模型生成摘要，会花 token；官方摘要器也算在内" }),
+      h(DiagGroupHead, { title: t("diagModelTitle"), note: t("diagModelNote") }),
       h("div", { className: "dsh-ledger-grid" },
         // The total ("压缩次数") was removed on request: it was the sum of the two
         // cells below, so it repeated information the split already carried.
         h(DiagCell, {
-          label: "接管压缩",
+          label: t("diagAutoModel"),
           value: String(model.autoRuns ?? 0),
-          title: "自动触发的模型压缩：上下文达到阈值，或官方引擎失败后由本插件接管。你没有点击，是它在自己跑。"
+          title: t("diagAutoModelTitle")
         }),
         h(DiagCell, {
-          label: "手动压缩",
+          label: t("diagManualModel"),
           value: String(model.manualRuns ?? 0),
-          title: "你主动触发的模型压缩：输入栏「手动模型压缩」按钮，或 /compact-manager 命令。官方摘要器与压缩模型的运行都算在这里。"
+          title: t("diagManualModelTitle")
         }),
         h(DiagCell, {
-          label: "失败",
+          label: t("diagFailures"),
           value: String(model.failures ?? 0),
           bad: (model.failures ?? 0) > 0,
-          title: "模型压缩真正报错的次数：官方摘要器失败与压缩模型失败都计入，因为它们都花掉了一次请求。用户主动取消不计入。"
+          title: t("diagModelFailuresTitle")
         }),
         h(DiagCell, {
-          label: "共省",
+          label: t("diagSaved"),
           value: formatTokens(model.savedTokens) + " tok",
-          title: "累计省下的 token：每次压缩前后请求估算之差求和。"
+          title: t("diagModelSavedTitle")
         }),
         h(DiagCell, {
-          label: "最近一次",
+          label: t("diagLastRun"),
           value: lastRun,
-          title: "最近一次成功的模型压缩：压缩前估算 → 压缩后估算。"
+          title: t("diagLastRunTitle")
         })
       ),
       // Full-width: the model identity is the answer to "which one actually ran",
       // and a fallback needs to name both models, which does not fit half a row.
       h("div", { className: "dsh-ledger-last-model", "data-fellback": last.fellBack ? "1" : undefined },
-        h("span", { className: "dsh-ledger-last-model-key" }, "上次用的模型"),
+        h("span", { className: "dsh-ledger-last-model-key" }, t("diagLastModel")),
         h("span", { className: "dsh-ledger-last-model-val", title: lastModelLabel }, lastModelLabel),
         lastModelNote ? h("span", { className: "dsh-ledger-last-model-at" }, lastModelNote) : null,
         last.fellBack && last.failedModel
           ? h("span", { className: "dsh-ledger-last-model-note" },
-              `模型 1（${last.failedProvider}/${last.failedModel}）失败，已用备用模型`)
+              t("diagModelFallback", { provider: last.failedProvider, model: last.failedModel }))
           : null
       )
     ),
     h("div", { className: "dsh-ledger-diag-group", "data-kind": "mechanical" },
-      h(DiagGroupHead, { title: "非模型压缩", note: "本地改写，不调模型、不花 token" }),
+      h(DiagGroupHead, { title: t("diagMechanicalTitle"), note: t("diagMechanicalNote") }),
       h("div", { className: "dsh-ledger-grid" },
         // Cell order mirrors the model group on purpose: the two trigger counts
         // first, then 失败, then 共省, then 最近一次. Reading the two groups side by
         // side should compare the same positions, not two different layouts.
         h(DiagCell, {
-          label: "手动折页",
+          label: t("diagManualFold"),
           value: String(mechanical.manual ?? 0),
-          title: "你点「手动机械压缩」的次数，或 /compact-manager ledger。把旧历史换成短卡。"
+          title: t("diagManualFoldTitle")
         }),
         h(DiagCell, {
-          label: "接管折页",
+          label: t("diagAutoFold"),
           value: String(mechanical.replaced ?? 0),
-          title: "「压缩引擎」选「机械」时，本该调模型的自动路径被改成折页的次数。大于 0 说明该设置在起作用。"
+          title: t("diagAutoFoldTitle")
         }),
         h(DiagCell, {
-          label: "失败",
+          label: t("diagFailures"),
           value: String(shaping.failures ?? 0),
           bad: (shaping.failures ?? 0) > 0,
-          title: "入境改写被会话拒绝的次数（surface op 格式不符、append 失败等）。一次处理遇到第一个错误就停。"
+          title: t("diagShapingFailuresTitle")
         }),
         h(DiagCell, {
-          label: "共省",
+          label: t("diagSaved"),
           value: formatTokens(mechanicalSaved) + " tok",
-          title: "本组累计省下的估算 token：折页省量 + 入境定形省量。两者都是本地改写，不花 token。"
+          title: t("diagMechanicalSavedTitle")
         }),
         h(DiagCell, {
-          label: "最近一次折页",
+          label: t("diagLastFold"),
           value: lastFold,
-          title: "最近一次成功的机械折页：折页前估算 → 折页后估算。"
+          title: t("diagLastFoldTitle")
         }),
         // 已定形 / 状态 / 会话 API / 钩住引擎 were removed on request: they were
         // implementation health, not a reading of what the plugin saved. 贴图改写
         // stays as the one reshaping detail the saved-token total cannot convey.
         h(DiagCell, {
-          label: "贴图改写",
+          label: t("diagImageRewrites"),
           value: String(shaping.snapped ?? 0),
-          title: "有多少个超大的工具结果被改写成了密排 PNG（省得比原文多才贴）。「允许密图」关闭时恒为 0。"
+          title: t("diagImageRewritesTitle")
         })
       ),
       // Full-width row, mirroring 上次用的模型 in the model group: the fold has no
       // model to name, so this row carries the timestamp that group shows on the
       // right of its own last-run row.
       h("div", { className: "dsh-ledger-last-model" },
-        h("span", { className: "dsh-ledger-last-model-key" }, "上次折页时间"),
-        h("span", { className: "dsh-ledger-last-model-val", title: lastFoldNote || "尚未运行" }, lastFoldNote || "尚未运行")
+        h("span", { className: "dsh-ledger-last-model-key" }, t("diagLastFoldTime")),
+        h("span", { className: "dsh-ledger-last-model-val", title: lastFoldNote || t("diagNeverRun") }, lastFoldNote || t("diagNeverRun"))
       )
     )
   );
@@ -1455,13 +1491,13 @@ function formatTokens(value) {
  * informative there than "400ms" is at ten seconds — so the unit follows the
  * magnitude rather than being fixed.
  */
-function formatMs(value) {
+function formatMs(value, t) {
   const ms = Math.max(0, Number(value) || 0);
   if (ms < 1000) return Math.round(ms) + " ms";
   if (ms < 60000) return (ms / 1000).toFixed(ms < 10000 ? 2 : 1) + " s";
   const minutes = Math.floor(ms / 60000);
   const seconds = Math.round((ms % 60000) / 1000);
-  return minutes + " 分 " + seconds + " 秒";
+  return t("elapsedMinutes", { minutes, seconds });
 }
 
 
@@ -1514,16 +1550,17 @@ class SectionBoundary extends React.Component {
     console.error("[dsh-compact-manager] settings page crashed:", error, info);
   }
   render() {
+    const { t, language } = this.props;
     const error = this.state.error;
     if (error) {
-      return h("div", { className: "dsh-ledger-root" },
+      return h("div", { className: "dsh-ledger-root", lang: language },
         h("div", { className: "dsh-ledger-title" },
           h("span", { className: "dsh-ledger-title-icon", "aria-hidden": "true" }, h(FoldBoltIcon)),
-          h("h2", null, "压缩管理")),
-        h("p", { className: "dsh-ledger-muted" }, "这个页面渲染时出错了。下面的信息可以直接交给开发者。"),
+          h("h2", null, t("title"))),
+        h("p", { className: "dsh-ledger-muted" }, t("boundaryError")),
         h("div", { className: "dsh-ledger-note", "data-error": true }, String(error?.message ?? error)),
         h("div", { className: "dsh-ledger-note" }, String(error?.stack ?? "")),
-        h("button", { type: "button", className: "dsh-ledger-btn", onClick: () => this.setState({ error: null }) }, "重试")
+        h("button", { type: "button", className: "dsh-ledger-btn", onClick: () => this.setState({ error: null }) }, t("retry"))
       );
     }
     return this.props.children ?? null;
@@ -1581,7 +1618,18 @@ function ownsSubject(subject) {
 const inject = ["slots"];
 const name = PACKAGE + "-client";
 
+function SettingsSection() {
+  const { t, language } = useCompactLocale();
+  return h(SectionBoundary, { t, language }, h(SettingsPanel));
+}
+
 function apply(ctx) {
+  ctx.effect(activateCompactLocale, PACKAGE + ": language preference");
+  // Older or reduced client compositions can still use the plugin dictionaries.
+  ctx.inject(["locale"], (child) => {
+    child.effect(() => followHarnessLocale(child.locale), PACKAGE + ": dictionaries");
+  });
+
   // One owned <style> element, keyed by plugin so a reload replaces it instead of
   // stacking a second copy, and removed when this fiber unloads.
   ctx.effect(() => {
@@ -1610,8 +1658,9 @@ function apply(ctx) {
     name: "settings.section",
     id: "compact-manager",
     order: 18,
-    label: () => "压缩管理"
-  }, () => h(SectionBoundary, null, h(SettingsPanel))));
+    // The navigation sits in the Harness shell, outside the plugin pane.
+    label: () => ownTranslations[automaticLocale()]("title")
+  }, SettingsSection));
 
   // The icon beside that nav row. The shell renders
   // `renderSlot("settings.section.icon", { size: 16, active }, { only: row.id,
@@ -1635,7 +1684,7 @@ function apply(ctx) {
   //   name: "plugins.detail.section",
   //   id: "compact-manager",
   //   order: 18
-  // }, (props) => (ownsSubject(props?.subject) ? h(SectionBoundary, null, h(SettingsPanel)) : null)));
+  // }, (props) => (ownsSubject(props?.subject) ? h(SettingsSection) : null)));
 }
 
 exports.PopupBridge = PopupBridge;

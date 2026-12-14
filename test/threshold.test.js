@@ -110,16 +110,21 @@ test("inputs are clamped into the supported range instead of rejected", () => {
 });
 
 test("description names the limit that won, so the number is readable", () => {
-  const large = describeThreshold(resolveThreshold(1_000_000, 32768, DEFAULTS));
-  assert.match(large, /由触发线比例决定/);
-  const small = describeThreshold(resolveThreshold(131_072, 32768, DEFAULTS));
-  assert.match(small, /由预留空间决定/);
+  const large = resolveThreshold(1_000_000, 32768, DEFAULTS);
+  const small = resolveThreshold(131_072, 32768, DEFAULTS);
+  assert.match(describeThreshold(large), /set by trigger ratio/);
+  assert.match(describeThreshold(small), /set by headroom/);
+  assert.match(describeThreshold(large, "zh"), /由触发线比例决定/);
+  assert.match(describeThreshold(small, "zh"), /由预留空间决定/);
 });
 
 test("description explains an unresolvable configuration in words", () => {
-  assert.match(describeThreshold(resolveThreshold(0, 0, DEFAULTS)), /无法计算/);
-  const blocked = describeThreshold(resolveThreshold(100_000, 32768, { ...DEFAULTS, headroomTokens: 80_000 }));
-  assert.match(blocked, /吃满|无法计算/);
+  const missing = resolveThreshold(0, 0, DEFAULTS);
+  assert.match(describeThreshold(missing), /unavailable.*no known context window/);
+  assert.match(describeThreshold(missing, "zh"), /无法计算.*没有可确认的上下文容量/);
+  const blocked = resolveThreshold(100_000, 32768, { ...DEFAULTS, headroomTokens: 80_000 });
+  assert.match(describeThreshold(blocked), /headroom of 80000 leaves no room in the 67232-token message budget/);
+  assert.match(describeThreshold(blocked, "zh"), /预留空间 80000 已吃满消息预算 67232/);
 });
 
 test("the trigger never exceeds the window it is measured against", () => {

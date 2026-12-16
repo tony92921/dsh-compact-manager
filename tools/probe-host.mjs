@@ -116,16 +116,16 @@ const ctx = {
     }
   },
   connection: {
-    // The route must not call this at all. DSH admits a request *before* dispatch
-    // and hands the handler the admitted Peer as its third argument, so `admit`
-    // here would be a second, redundant gate — and on a real IncomingMessage it
-    // throws (`ConnectionTrustRequest` wants `headers: Headers`, which an
+    // `admit` must never be called by the route: DSH admits a request *before*
+    // dispatch and hands the handler the admitted Peer as its third argument, so
+    // calling `admit` again would be a second gate — and on a real IncomingMessage
+    // it throws (`ConnectionTrustRequest` wants `headers: Headers`, which an
     // IncomingMessage does not have). The throw escaped the handler, the framework
     // answered a bodyless 400, and the pane showed "HTTP 400".
     //
-    // The stub therefore throws when called: an earlier stub returned
-    // `{ peer: {} }` for any input, which is exactly why a probe that *did* drive
-    // the handler still passed while the real route was broken.
+    // There is deliberately no `requestRejection` here: that is the 0.3.0 shape,
+    // where the method was removed. The probe passes a Peer to the handler, as
+    // 0.3.0's web server does, and separately exercises the 0.2.x fallback below.
     admit() {
       throw new TypeError("ctx.connection.admit must not be called by the route: the web server admits it first");
     }
@@ -174,12 +174,60 @@ assert.equal(typeof http.handler, "function");
     url: "/api/dsh-compact-manager/v1?health=1",
     headers: { host: "127.0.0.1:1234" }
   };
-  await http.handler(req, res);
+  // 0.3.0's web server admits before dispatch and hands the handler its Peer.
+  await http.handler(req, res, {});
   assert.ok(seen.length, "the health route must answer, not throw");
   const status = seen[0].status;
   assert.equal(status, 200, `the health route must answer 200, got ${status}: ${String(seen[0].body).slice(0, 120)}`);
   const parsed = JSON.parse(String(seen[0].body));
   assert.equal(typeof parsed, "object", "the health route must answer JSON");
+}
+
+// --- admission on both DSH generations -------------------------------------
+// 0.2.x does not admit before dispatch; its web server calls the handler with
+// `(req, res)` only, so the route must ask `connection.requestRejection` itself.
+{
+  const answer = async (peer, rejection) => {
+    const seen = [];
+    const res = {
+      statusCode: 0,
+      headers: {},
+      setHeader(name, value) { this.headers[name] = value; },
+      end(body) { seen.push({ status: this.statusCode, body }); },
+      writeHead(status) { this.statusCode = status; },
+      write(body) { seen.push({ status: this.statusCode, body }); }
+    };
+    ctx.connection.requestRejection = rejection;
+    try {
+      await http.handler(reqFor(), res, peer);
+    } finally {
+      delete ctx.connection.requestRejection;
+    }
+    return seen[0];
+  };
+  const reqFor = () => ({
+    method: "GET",
+    url: "/api/dsh-compact-manager/v1?health=1",
+    headers: { host: "127.0.0.1:1234" }
+  });
+
+  // With no Peer and no legacy check (a composition that admits nothing) the
+  // route must refuse rather than run unauthenticated.
+  const bare = await answer(undefined, undefined);
+  assert.equal(bare.status, 401, "a route with no admitted Peer and no legacy check must refuse");
+
+  // 0.2.x: a rejection is passed straight through.
+  const denied = await answer(undefined, () => 401);
+  assert.equal(denied.status, 401, "a legacy requestRejection answer must reach the client");
+
+  // 0.2.x: no rejection means the request proceeds.
+  const allowed = await answer(undefined, () => undefined);
+  assert.equal(allowed.status, 200, "a server-approved legacy request must reach the handler");
+
+  // A trust check that throws must not crash the route into a bodyless 400, and
+  // must not silently allow the request either.
+  const thrown = await answer(undefined, () => { throw new Error("boom"); });
+  assert.equal(thrown.status, 403, "a throwing trust check must deny, not 400 or 200");
 }
 
 assert.ok(provided.has("compactManager"), "remote service must be provided");

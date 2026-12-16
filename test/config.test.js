@@ -11,6 +11,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { Controller } from "../lib/controller.js";
 import { DEFAULTS, ENGINES, settingsSchema, Config, FIELDS, VERSION, PACKAGE, SERVICE } from "../lib/config.js";
+import { routeRejection } from "../lib/index.js";
 import { flattenObjectEnvelope } from "../lib/ledger/schema-envelope.js";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -147,4 +148,27 @@ test("version and package identity match the manifest", () => {
 
 test("ENGINES matches the union the command accepts", () => {
   assert.deepEqual(ENGINES, ["auto", "ledger", "saviour"]);
+});
+
+test("the route is admitted by whichever DSH generation owns admission", () => {
+  // 0.3.0 authenticates before dispatch and passes the Peer as the third handler
+  // argument. Trusting it is the whole check there, and asking the removed
+  // `requestRejection` would throw into a bodyless 400.
+  const connection03 = {};
+  assert.equal(routeRejection(connection03, { headers: {} }, { principal: { kind: "owner" } }), undefined);
+
+  // 0.2.x calls the handler with `(req, res)` only, so the route must ask the
+  // legacy check — and pass its 401/403 through unchanged.
+  const req = { headers: { host: "127.0.0.1:1234" } };
+  assert.equal(routeRejection({ requestRejection: () => 401 }, req), 401);
+  assert.equal(routeRejection({ requestRejection: () => 403 }, req), 403);
+  assert.equal(routeRejection({ requestRejection: () => undefined }, req), undefined);
+
+  // No Peer and no legacy check means this composition admits nothing: refuse
+  // rather than run the route unauthenticated.
+  assert.equal(routeRejection({}, req), 401);
+  assert.equal(routeRejection(undefined, req), 401);
+
+  // A trust check that throws must deny, not escape the handler as a 400.
+  assert.equal(routeRejection({ requestRejection: () => { throw new Error("boom"); } }, req), 403);
 });

@@ -72,6 +72,7 @@ function loadModule() {
   run({
     __ModuleLoader__: { load: (definition) => { registered = definition; } }
   }, {
+    documentElement: { lang: "zh-CN" },
     querySelector: () => null,
     createElement: () => ({ dataset: {}, textContent: "" }),
     head: { appendChild: () => {} }

@@ -198,15 +198,21 @@ test("inspectMessages records grep/glob paths and failed commands", () => {
 test("formatFoldNotice embeds a structured card instead of the raw excerpt", () => {
   assert.equal(formatTokenCount(68055), "68,055");
   assert.equal(collectSummaryText([{ type: "text", text: "alpha" }, { type: "image" }]), "alpha");
-  const text = formatFoldNotice({
+  const result = {
     shadowedSeqs: [1, 2, 3],
     shadowedTokenCount: 68055,
     summary: [{ type: "text", text: "[Snapcompact] Fold ~68055 tok.\nFILES\n- [edit] lib/index.js\nINTENTS\n- keep going\nTOOLS\n- read 4\nEXCERPT\n[user] dumped" }]
-  });
-  assert.equal(text.startsWith("已折页 3 条历史（约 68,055 tokens）"), true);
-  assert.ok(text.includes(FOLD_CARD_MARKER));
-  assert.equal(text.includes("\nEXCERPT\n"), false);
-  const parsed = parseFoldNotice(text);
+  };
+  const en = formatFoldNotice(result, "en");
+  const zh = formatFoldNotice(result, "zh");
+  assert.equal(formatFoldNotice(result), en, "English is the default without a locale");
+  assert.ok(en.startsWith("Folded 3 history entries (about 68,055 tokens)\n\n" + FOLD_CARD_MARKER));
+  assert.ok(zh.startsWith("已折页 3 条历史（约 68,055 tokens）\n\n" + FOLD_CARD_MARKER));
+  assert.equal(en.includes("\nEXCERPT\n"), false);
+  assert.equal(zh.slice(zh.indexOf(FOLD_CARD_MARKER)), en.slice(en.indexOf(FOLD_CARD_MARKER)),
+    "only the human-readable headline changes with the locale");
+  const parsed = parseFoldNotice(en);
+  assert.deepEqual(parseFoldNotice(zh).card, parsed.card);
   assert.deepEqual(parsed.card.edits, ["lib/index.js"]);
   assert.deepEqual(parsed.card.intents, ["keep going"]);
   assert.deepEqual(parsed.card.tools, [{ name: "read", n: 4 }]);
@@ -750,4 +756,3 @@ async function loadRealSession() {
   }
   return null;
 }
-

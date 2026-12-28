@@ -17,6 +17,7 @@
   "exports": {
     ".": "./lib/index.js",
     "./client": "./lib/client.js",
+    "./locale/*.json": "./locale/*.json",
     "./package.json": "./package.json"
   },
   "keywords": [
@@ -106,11 +107,13 @@
   },
   "files": [
     "lib",
+    "locale",
     "tools",
     "cordis.patch.yml",
     "LICENSE",
     "NOTICE",
-    "README.md"
+    "README.md",
+    "README.en.md"
   ],
   "devDependencies": {
     "@deepseek-ai/cordis": "^4.0.4",

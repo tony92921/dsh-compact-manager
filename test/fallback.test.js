@@ -199,6 +199,6 @@ test("with no model configured the candidates are empty and compress refuses", a
   assert.deepEqual(controller.targets(), []);
   await assert.rejects(
     () => run(controller, [], {}),
-    /选择压缩模型/
+    /请先在设置 → 压缩管理 中选择压缩模型/
   );
 });

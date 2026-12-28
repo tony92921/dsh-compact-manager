@@ -304,7 +304,7 @@ test("the fold leaves the surface untouched when it cannot shrink", async () => 
 
   await assert.rejects(
     () => controller.mechanical(agent, new AbortController().signal, undefined, { owner: null }),
-    /历史不足|no safe|compactable/i
+    /可安全折叠的历史不足/
   );
   assert.equal(session.surface.nodes.length, before, "a refused fold must not touch the surface");
   assert.equal(session.log.filter((event) => event.type === "compaction/start").length, 0,
@@ -378,7 +378,7 @@ test("one fold at a time per session", async () => {
   // second call in the same tick must be refused instead of interleaving markers.
   await assert.rejects(
     () => controller.mechanical(agent, new AbortController().signal, undefined, { owner: null }),
-    /已有压缩任务/
+    /该会话已有压缩任务/
   );
   await first;
 });

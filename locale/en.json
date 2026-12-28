@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Compaction manager",
+  "description": "Manage manual and automatic context compaction. Use the built-in summarizer with fallback models, or fold history locally without model calls. The plugin follows the global Harness language. Use the context popup above the composer for manual compaction. Folding cannot be undone in the UI; original events remain in the session log."
+  }
+}

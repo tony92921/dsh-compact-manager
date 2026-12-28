@@ -188,7 +188,7 @@ function stubFetch() {
   };
 }
 
-function loadPanel() {
+function loadPanel({ language = "zh-CN", fetch = stubFetch() } = {}) {
   const harness = makeReact();
   const stubs = {
     react: harness.React,
@@ -201,13 +201,14 @@ function loadPanel() {
   run({
     __ModuleLoader__: { load: (definition) => { registered = definition; } }
   }, {
+    documentElement: { lang: language },
     querySelector: () => null,
     createElement: () => ({ dataset: {}, textContent: "" }),
     head: { appendChild: () => {} }
   }, (specifier) => {
     if (specifier in stubs) return stubs[specifier];
     return require(specifier);
-  }, stubFetch());
+  }, fetch);
   return { module: registered.factory((specifier) => {
     if (specifier in stubs) return stubs[specifier];
     throw new Error(`unavailable module: ${specifier}`);
@@ -266,8 +267,8 @@ function textOf(node) {
  * render again to observe the loaded state. Every later interaction re-renders the
  * same way.
  */
-function mountPanel() {
-  const { module, harness } = loadPanel();
+function mountPanel(options) {
+  const { module, harness } = loadPanel(options);
   assert.equal(typeof module.SettingsPanel, "function");
   const render = () => {
     harness.reset();
@@ -318,8 +319,8 @@ function mountPanel() {
  * resolve and the effects' `setState` calls a chance to land in the stub's state
  * slots; the second render then reads them.
  */
-async function mountLoaded({ settlePreview = false } = {}) {
-  const panel = mountPanel();
+async function mountLoaded({ settlePreview = false, ...options } = {}) {
+  const panel = mountPanel(options);
   // Two turns: the effects await `Promise.all`, which awaits the fetch promises.
   await new Promise((resolve) => setImmediate(resolve));
   await new Promise((resolve) => setImmediate(resolve));
@@ -361,18 +362,28 @@ test("the plugin calls itself 压缩管理 everywhere it names itself", async ()
   assert.match(panel.text, /压缩管理/, "the page title must carry the display name");
   assert.doesNotMatch(panel.text, /压缩中继/, "the old name must not survive anywhere in the UI");
 
-  // The section registration is what the settings sidebar shows.
-  const source = readFileSync(join(here, "..", "tools", "client-app.js"), "utf8");
-  assert.match(source, /label: \(\) => "压缩管理"/,
-    "the settings-section label must use the display name");
+  const meta = JSON.parse(readFileSync(join(root, "locale", "zh.json"), "utf8")).meta;
+  assert.equal(meta.title, "压缩管理", "the plugin metadata must use the same display name");
 });
 
 test("messages that point at the settings page use the display name", async () => {
   // A user who reads "先在设置 → X 中选择压缩模型" and cannot find X has been sent to
   // the wrong place. The Host throws this message too, so both halves are checked.
-  const host = readFileSync(join(here, "..", "lib", "controller.js"), "utf8");
+  const host = readFileSync(join(root, "lib", "host-messages.js"), "utf8");
   assert.match(host, /设置 → 压缩管理/, "the Host's prompt must name the settings section");
   assert.doesNotMatch(host, /压缩中继/, "the old name must not survive in the Host");
+});
+
+test("the panel follows the Harness language without a plugin language control", async () => {
+  const zh = await mountLoaded({ language: "zh-CN" });
+  assert.equal(zh.tree.props.lang, "zh");
+  assert.match(zh.text, /压缩管理/);
+  assert.doesNotMatch(zh.text, /插件语言|Plugin language/);
+
+  const en = await mountLoaded({ language: "en-US" });
+  assert.equal(en.tree.props.lang, "en");
+  assert.match(en.text, /Compaction manager/);
+  assert.doesNotMatch(en.text, /插件语言|Plugin language/);
 });
 
 // --- autosave ---------------------------------------------------------------

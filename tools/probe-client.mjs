@@ -75,7 +75,7 @@ const document = {
   visibilityState: "visible"
 };
 
-const run = new Function("window", "document", "require", "MutationObserver", "matchMedia", bundle);
+const run = new Function("window", "document", "require", "MutationObserver", "matchMedia", "fetch", bundle);
 /** Observer stub: `observe`/`disconnect` must exist because effects call them. */
 class MutationObserverStub {
   constructor(callback) { this.callback = callback; }
@@ -91,7 +91,9 @@ run(window, document, (specifier) => {
   } catch {
     throw new Error(`bundle requires an unavailable module: ${specifier}`);
   }
-}, MutationObserverStub, matchMediaStub);
+}, MutationObserverStub, matchMediaStub, async () => ({
+  ok: true, status: 200, text: async () => JSON.stringify({ locale: "auto" })
+}));
 
 assert.ok(registered, "bundle did not call window.__ModuleLoader__.load");
 assert.equal(registered.id, "dsh-compact-manager");
@@ -112,12 +114,34 @@ assert.equal(module.PressureBolt, undefined, "the composer bolt is gone; no left
 // --- activation ------------------------------------------------------------
 const registrations = [];
 const effects = [];
+const disposers = [];
+let language = "en";
+let catalog;
+const localeListeners = new Set();
+const locale = {
+  getSnapshot: () => ({ active: language }),
+  register(ns, dictionaries) {
+    assert.equal(ns, "dsh-compact-manager");
+    catalog = dictionaries;
+    return () => { catalog = undefined; };
+  },
+  subscribe(listener) {
+    localeListeners.add(listener);
+    return () => { localeListeners.delete(listener); };
+  },
+  bind: () => (key) => catalog?.[language]?.[key] ?? key
+};
 const ctx = {
   effect(fn, label) {
     effects.push(label ?? "unnamed");
     const dispose = fn();
     assert.equal(typeof dispose, "function", `effect ${label} must return a disposer`);
+    disposers.push(dispose);
     return dispose;
+  },
+  inject(services, fn) {
+    assert.deepEqual(services, ["locale"]);
+    fn({ effect: this.effect, locale });
   },
   slots: {
     inject(name, fn) {
@@ -149,6 +173,9 @@ const settings = slots.find((row) => row.name === "settings.section");
 assert.equal(settings.id, "compact-manager");
 assert.equal(settings.order, 18);
 assert.equal(typeof settings.label, "function", "the settings nav needs a label to show");
+assert.equal(settings.label(), "Compaction manager");
+language = "zh";
+for (const listener of localeListeners) listener();
 assert.equal(settings.label(), "压缩管理");
 
 // The nav icon must come from the icon slot, not from a CSS pseudo element over
@@ -265,6 +292,10 @@ for (const d of markPaths) {
       `point (${x}, ${y}) is outside this icon's 16x16 viewBox and would be clipped away`);
   }
 }
+
+for (const dispose of disposers.reverse()) dispose();
+assert.equal(localeListeners.size, 0);
+assert.equal(catalog, undefined);
 
 console.log(`OK: bundle registers ${names.length} slots and ${effects.length} effects`);
 console.log(`    ${names.join(", ")}`);

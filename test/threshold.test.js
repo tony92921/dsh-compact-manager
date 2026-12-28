@@ -1,63 +1,68 @@
 /**
  * Tests for the automatic-compaction trigger resolver.
  *
- * The formula is three lines long, so the interesting part is not that it
- * multiplies correctly — it is which of the two limits wins, and what the page is
- * allowed to claim once it does. Every test below fixes one of those claims:
- *
- * - a large window is governed by the ratio, a small one by the fixed headroom
- * - an impossible configuration reports *why* instead of returning a number
- * - a retain ratio that would swallow the whole compactable region is clamped
- *   rather than left to make every compaction silently find nothing
- *
- * These matter because the same function decides what the settings page promises
- * and what the Host enforces; a disagreement between them is invisible until a
- * compaction fails to fire.
+ * Since DSH 0.4.0-rc.1 compaction-basic computes
+ * `floor(min(window × ratio, window − headroom))`; the output reservation no
+ * longer lowers the trigger. The rest pins which limit won, impossible
+ * configurations, and the plugin's separate raw-tail retention budget.
  */
 
 import test from "node:test";
 import assert from "node:assert/strict";
 import { LIMITS, describeThreshold, resolveThreshold } from "../lib/threshold.js";
 
-const DEFAULTS = { thresholdRatio: 0.8, headroomTokens: 65536, retainRatio: 0.16 };
+const DEFAULTS = { thresholdRatio: 0.9, headroomTokens: 32768, retainRatio: 0.16 };
 
 test("a large window is governed by the ratio, not by headroom", () => {
-  // 1M window: 800,000 by ratio vs 901,696 by headroom — the ratio is tighter.
+  // 1M window: 900,000 by ratio vs 967,232 by headroom — the ratio is tighter.
   const spec = resolveThreshold(1_000_000, 32768, DEFAULTS);
   assert.equal(spec.known, true);
-  assert.equal(spec.byRatio, 800_000);
-  assert.equal(spec.byHeadroom, 901_696);
-  assert.equal(spec.thresholdTokens, 800_000);
+  assert.equal(spec.byRatio, 900_000);
+  assert.equal(spec.byHeadroom, 967_232);
+  assert.equal(spec.thresholdTokens, 900_000);
   assert.equal(spec.cappedBy, "ratio");
-  assert.equal(spec.thresholdPercent, 80);
+  assert.equal(spec.thresholdPercent, 90);
 });
 
-test("a small window is governed by the fixed headroom, which is why it fires early", () => {
-  // 131,072 window: 25% of the way in, the 65536 absolute headroom has already
-  // eaten the budget. This is the case that looks like a bug and is not.
+test("a small window is governed by the fixed headroom", () => {
+  // 131,072 window: 98,304 by headroom (75%) beats 117,964 by ratio.
   const spec = resolveThreshold(131_072, 32768, DEFAULTS);
   assert.equal(spec.known, true);
-  assert.equal(spec.byRatio, 104_857);
-  assert.equal(spec.byHeadroom, 32_768);
-  assert.equal(spec.thresholdTokens, 32_768);
+  assert.equal(spec.byRatio, 117_964);
+  assert.equal(spec.byHeadroom, 98_304);
+  assert.equal(spec.thresholdTokens, 98_304);
   assert.equal(spec.cappedBy, "headroom");
-  assert.equal(Math.round(spec.thresholdPercent), 25);
+  assert.equal(spec.thresholdPercent, 75);
+});
+
+test("the trigger no longer deducts the output reservation", () => {
+  // 0.4.0-rc.1 removed the output cap from the pressure trigger: on the default
+  // 1,048,576-token window the trigger is 943,718, not 727,040.
+  const withReservation = resolveThreshold(1_048_576, 256_000, DEFAULTS);
+  const withoutReservation = resolveThreshold(1_048_576, 0, DEFAULTS);
+  assert.equal(withReservation.thresholdTokens, 943_718);
+  assert.equal(withoutReservation.thresholdTokens, 943_718);
+  assert.equal(withReservation.byHeadroom, 1_015_808);
+  assert.equal(withoutReservation.byHeadroom, 1_015_808);
+  // The reservation still prices the retained-tail budget.
+  assert.equal(withoutReservation.retainTokens, Math.floor(1_048_576 * 0.16));
+  assert.equal(withReservation.retainTokens, Math.floor((1_048_576 - 256_000) * 0.16));
 });
 
 test("the crossover window is where the two limits meet", () => {
-  // Solving 0.8W = W - 32768 - 65536 gives W = 491,520. Just under it headroom
-  // wins; just over it the ratio does.
-  const below = resolveThreshold(490_000, 32768, DEFAULTS);
-  const above = resolveThreshold(493_000, 32768, DEFAULTS);
+  // Solving 0.9W = W - 32768 gives W = 327,680. Just under it headroom wins;
+  // just over it the ratio does.
+  const below = resolveThreshold(327_000, 32768, DEFAULTS);
+  const above = resolveThreshold(328_000, 32768, DEFAULTS);
   assert.equal(below.cappedBy, "headroom");
   assert.equal(above.cappedBy, "ratio");
 });
 
 test("a 200K window lands between the two regimes", () => {
   const spec = resolveThreshold(200_000, 32768, DEFAULTS);
-  assert.equal(spec.thresholdTokens, 101_696, "message budget 167,232 minus headroom 65,536");
+  assert.equal(spec.thresholdTokens, 167_232, "window 200,000 minus headroom 32,768");
   assert.equal(spec.cappedBy, "headroom");
-  assert.ok(Math.abs(spec.thresholdPercent - 50.8) < 0.1);
+  assert.ok(Math.abs(spec.thresholdPercent - 83.616) < 0.001);
 });
 
 test("retain is a fraction of the message budget, not of the window", () => {
@@ -75,13 +80,14 @@ test("an unknown window reports why instead of inventing a number", () => {
   }
 });
 
-test("a headroom that eats the whole message budget is reported, not hidden", () => {
+test("a headroom that eats the whole window is reported, not hidden", () => {
   // This configuration never compacts: pressureBudget <= 0 makes the official
   // engine throw, so the page must say so rather than show "0 tok".
-  const spec = resolveThreshold(100_000, 32768, { ...DEFAULTS, headroomTokens: 80_000 });
+  const spec = resolveThreshold(100_000, 32768, { ...DEFAULTS, headroomTokens: 120_000 });
   assert.equal(spec.known, false);
   assert.equal(spec.reason, "headroom-over-budget");
   assert.equal(spec.messageBudget, 67_232);
+  assert.equal(spec.contextWindow, 100_000);
 });
 
 test("an output reservation larger than the window is reported", () => {
@@ -91,7 +97,7 @@ test("an output reservation larger than the window is reported", () => {
 });
 
 test("a retain ratio that would swallow the compactable region is clamped", () => {
-  // 50% retain on a 1M window gives 483,616 tokens, well above a 80,000 threshold.
+  // 50% retain on a 1M window gives 483,616 tokens, well above a 150,000 threshold.
   // Left alone, selectCompactableRange would refuse every single time.
   const spec = resolveThreshold(1_000_000, 32768, { thresholdRatio: 0.15, headroomTokens: 65536, retainRatio: 0.5 });
   assert.equal(spec.known, true);
@@ -118,7 +124,7 @@ test("description names the limit that won, so the number is readable", () => {
 
 test("description explains an unresolvable configuration in words", () => {
   assert.match(describeThreshold(resolveThreshold(0, 0, DEFAULTS)), /无法计算/);
-  const blocked = describeThreshold(resolveThreshold(100_000, 32768, { ...DEFAULTS, headroomTokens: 80_000 }));
+  const blocked = describeThreshold(resolveThreshold(100_000, 32768, { ...DEFAULTS, headroomTokens: 120_000 }));
   assert.match(blocked, /吃满|无法计算/);
 });
 

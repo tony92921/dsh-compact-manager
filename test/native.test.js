@@ -373,11 +373,13 @@ test("engines.dsh admits the prerelease builds it claims to support", async () =
     "0.2.2-rc.1", "0.2.2",
     "0.2.3-alpha.4", "0.2.3-rc.1",
     // 0.3.0-rc.1 is the build this release exists to support.
-    "0.3.0-rc.1", "0.3.0", "0.3.1"
+    "0.3.0-rc.1", "0.3.0", "0.3.1",
+    // 0.4.0-rc.1 is the build the 0.4 compatibility update targets.
+    "0.4.0-rc.1", "0.4.0", "0.4.1"
   ]) {
     assert.ok(satisfies(version, range), `${version} must satisfy engines.dsh (${range})`);
   }
-  for (const version of ["0.1.0-rc.6", "0.2.0-rc.1", "0.3.0-0", "0.4.0-0"]) {
+  for (const version of ["0.1.0-rc.6", "0.2.0-rc.1", "0.3.0-0", "0.4.0-0", "0.5.0-0"]) {
     assert.ok(!satisfies(version, range), `${version} must fall outside engines.dsh`);
   }
   // The same builds the peer ranges claim, so npm and the app agree.

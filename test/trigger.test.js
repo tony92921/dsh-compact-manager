@@ -7,7 +7,7 @@
  *
  * 1. The resolved trigger is rendered from the Host's answer, not recomputed here —
  *    a local copy of the formula would agree until the day it did not.
- * 2. The page says which limit won. "80%" and "25%" come from the same ratio, so a
+ * 2. The page says which limit won. "90%" and "75%" come from the same ratio, so a
  *    number without its cause is unreadable.
  * 3. An impossible configuration explains itself instead of showing 0 tok, because
  *    "never compacts" and "compacts at zero" look identical on a bare number.
@@ -108,8 +108,8 @@ function expand(node) {
 
 const CONFIG = {
   thresholdOverride: true,
-  thresholdRatio: 0.8,
-  headroomTokens: 65536,
+  thresholdRatio: 0.9,
+  headroomTokens: 32768,
   retainRatio: 0.16,
   provider: "p",
   model: "m"
@@ -181,13 +181,13 @@ const RATIO_WINS = {
     contextWindow: 1_000_000,
     reservedTokens: 32_768,
     messageBudget: 967_232,
-    headroomTokens: 65_536,
-    thresholdRatio: 0.8,
+    headroomTokens: 32_768,
+    thresholdRatio: 0.9,
     retainRatio: 0.16,
-    byRatio: 800_000,
-    byHeadroom: 901_696,
-    thresholdTokens: 800_000,
-    thresholdPercent: 80,
+    byRatio: 900_000,
+    byHeadroom: 967_232,
+    thresholdTokens: 900_000,
+    thresholdPercent: 90,
     cappedBy: "ratio",
     retainTokens: 154_757,
     retainClamped: false
@@ -201,13 +201,13 @@ const HEADROOM_WINS = {
     contextWindow: 131_072,
     reservedTokens: 32_768,
     messageBudget: 98_304,
-    headroomTokens: 65_536,
-    thresholdRatio: 0.8,
+    headroomTokens: 32_768,
+    thresholdRatio: 0.9,
     retainRatio: 0.16,
-    byRatio: 104_857,
-    byHeadroom: 32_768,
-    thresholdTokens: 32_768,
-    thresholdPercent: 25,
+    byRatio: 117_964,
+    byHeadroom: 98_304,
+    thresholdTokens: 98_304,
+    thresholdPercent: 75,
     cappedBy: "headroom",
     retainTokens: 15_728,
     retainClamped: false
@@ -217,8 +217,8 @@ const HEADROOM_WINS = {
 
 test("the resolved trigger and its percentage are shown", () => {
   const { text } = render({ preview: RATIO_WINS });
-  assert.match(text, /800k/, "the token trigger must be visible");
-  assert.match(text, /80\.0%/);
+  assert.match(text, /900k/, "the token trigger must be visible");
+  assert.match(text, /90\.0%/);
   assert.match(text, /窗口/);
   assert.match(text, /消息预算/);
 });
@@ -229,15 +229,15 @@ test("the pane says which of the two limits decided the trigger", () => {
 
   const headroom = render({ preview: HEADROOM_WINS }).text;
   assert.match(headroom, /预留空间/);
-  assert.match(headroom, /25\.0%/);
+  assert.match(headroom, /75\.0%/);
   assert.match(headroom, /压低/, "the pane must explain why a small window fires early");
 });
 
 test("both candidates are printed so the comparison is checkable", () => {
   const { text } = render({ preview: HEADROOM_WINS });
   // formatTokens rounds to whole thousands above 10k, so 32,768 renders as 33k.
-  assert.match(text, /105k/, "the losing ratio candidate stays visible");
-  assert.match(text, /33k/, "the winning headroom candidate is shown");
+  assert.match(text, /118k/, "the losing ratio candidate stays visible");
+  assert.match(text, /98k/, "the winning headroom candidate is shown");
 });
 
 test("an unknowable trigger explains itself instead of showing zero", () => {
@@ -252,7 +252,8 @@ test("a headroom that eats the budget says so and points at the field", () => {
       spec: {
         known: false,
         reason: "headroom-over-budget",
-        headroomTokens: 80_000,
+        contextWindow: 100_000,
+        headroomTokens: 120_000,
         messageBudget: 67_232
       }
     }

@@ -77,8 +77,8 @@ const STATE = {
     model: "m",
     reasoningEffort: "low",
     thresholdOverride: true,
-    thresholdRatio: 0.8,
-    headroomTokens: 65536,
+    thresholdRatio: 0.9,
+    headroomTokens: 32768,
     retainRatio: 0.16,
     ingress: true,
     snapImages: false,
@@ -116,13 +116,13 @@ const THRESHOLD = {
     contextWindow: 1_000_000,
     reservedTokens: 32_768,
     messageBudget: 967_232,
-    headroomTokens: 65_536,
-    thresholdRatio: 0.8,
+    headroomTokens: 32_768,
+    thresholdRatio: 0.9,
     retainRatio: 0.16,
-    byRatio: 800_000,
-    byHeadroom: 901_696,
-    thresholdTokens: 800_000,
-    thresholdPercent: 80,
+    byRatio: 900_000,
+    byHeadroom: 967_232,
+    thresholdTokens: 900_000,
+    thresholdPercent: 90,
     cappedBy: "ratio",
     retainTokens: 154_757,
     retainClamped: false
@@ -139,6 +139,8 @@ const THRESHOLD = {
  * frozen `STATE`.
  */
 let stateOverride = null;
+/** When true, the model-catalog request never resolves. */
+let hangModels = false;
 
 /**
  * When set, the next settings POST fails with this message.
@@ -168,6 +170,7 @@ function stubFetch() {
       body: init?.body ? JSON.parse(init.body) : undefined
     });
     let body = stateOverride ?? STATE;
+    if (hangModels && target.includes("models=1")) return new Promise(() => {});
     if (target.includes("models=1")) body = {
       models: [{ provider: "p", model: "m", name: "M", id: "m" }],
       // The host ships the probe sizes with the model list so the picker cannot
@@ -331,6 +334,17 @@ async function mountLoaded({ settlePreview = false } = {}) {
   }
   return panel;
 }
+
+test("a stalled model catalog does not block the settings pane", async () => {
+  hangModels = true;
+  try {
+    const panel = await mountLoaded();
+    assert.doesNotMatch(panel.text, /正在读取设置/, "a stalled model list must not hold the pane in its loading state");
+    assert.match(panel.text, /接管自动压缩阈值|触发线比例/, "the saved config must render before the model list settles");
+  } finally {
+    hangModels = false;
+  }
+});
 
 test("the panel mounts past its loading branch", async () => {
   const panel = await mountLoaded();
@@ -511,8 +525,8 @@ test("the fold tab is gone, and its contents survived the move", async () => {
 test("the 自动压缩 tab shows the resolved trigger from the Host", async () => {
   const panel = await mountLoaded({ settlePreview: true });
   panel.openTab("自动压缩");
-  assert.match(panel.text, /800k/, "the trigger token count must be on screen");
-  assert.match(panel.text, /80\.0%/);
+  assert.match(panel.text, /900k/, "the trigger token count must be on screen");
+  assert.match(panel.text, /90\.0%/);
   assert.match(panel.text, /保留原文/);
 });
 
@@ -534,7 +548,7 @@ test("the 自动压缩 tab exposes the engine choice plus every editable field",
 });
 
 test("percentage fields display the stored ratio back in percent", async () => {
-  // The bug this pins: the config stores `thresholdRatio: 0.8`, the field takes a
+  // The bug this pins: the config stores `thresholdRatio: 0.9`, the field takes a
   // percentage, and only the write path converted. Typing 60 stored 0.6 and the
   // next render then showed "0.6" in a field labelled %, which reads as 0.6%.
   const panel = await mountLoaded({ settlePreview: true });
@@ -543,18 +557,18 @@ test("percentage fields display the stored ratio back in percent", async () => {
   const inputs = findAll(panel.tree, "input").filter((input) => input.props?.type === "number");
   // The input's own value is a string; compare as such rather than by type.
   const shown = inputs.map((input) => String(input.props.value));
-  // 0.8 → "80", 0.16 → "16"; the absolute fields pass through untouched.
-  assert.ok(shown.includes("80"), `the trigger ratio must read 80, got ${JSON.stringify(shown)}`);
+  // 0.9 → "90", 0.16 → "16"; the absolute fields pass through untouched.
+  assert.ok(shown.includes("90"), `the trigger ratio must read 90, got ${JSON.stringify(shown)}`);
   assert.ok(shown.includes("16"), `retain must read 16, got ${JSON.stringify(shown)}`);
-  assert.ok(shown.includes("65536"), `headroom is absolute and must not be scaled, got ${JSON.stringify(shown)}`);
+  assert.ok(shown.includes("32768"), `headroom is absolute and must not be scaled, got ${JSON.stringify(shown)}`);
   for (const value of shown) {
-    assert.equal(value.includes("0.8"), false, `no ratio may leak into the field: ${value}`);
+    assert.equal(value.includes("0.9"), false, `no ratio may leak into the field: ${value}`);
   }
 });
 
 test("committing the displayed percent stores the ratio again", async () => {
-  // Round-trip stability: 0.8 renders as "80" (previous test), and committing the
-  // displayed "80" must store 0.8 back — not 80, and not 0.8/100. The stub's
+  // Round-trip stability: 0.9 renders as "90" (previous test), and committing the
+  // displayed "90" must store 0.9 back — not 90, and not 0.9/100. The stub's
   // useState does not re-render, so the commit is driven from the rendered value
   // rather than from a simulated keystroke; the conversion under test is the same.
   const panel = await mountLoaded({ settlePreview: true });
@@ -562,14 +576,14 @@ test("committing the displayed percent stores the ratio again", async () => {
 
   const field = findAll(panel.tree, "input")
     .filter((input) => input.props?.type === "number")
-    .find((input) => String(input.props.value) === "80");
+    .find((input) => String(input.props.value) === "90");
   assert.ok(field, "the trigger ratio field must be present");
 
   requests.length = 0;
   panel.settle();
   const fresh = findAll(panel.tree, "input")
     .filter((input) => input.props?.type === "number")
-    .find((input) => String(input.props.value) === "80");
+    .find((input) => String(input.props.value) === "90");
   assert.ok(fresh, "the trigger ratio field must still be present after settling");
 
   fresh.props.onBlur();
@@ -577,7 +591,7 @@ test("committing the displayed percent stores the ratio again", async () => {
 
   const posts = settingsPosts();
   assert.equal(posts.length, 1, `expected one settings write, got ${posts.length}`);
-  assert.equal(posts[0].body.config.thresholdRatio, 0.8, "the displayed 80% must persist as the ratio 0.8");
+  assert.equal(posts[0].body.config.thresholdRatio, 0.9, "the displayed 90% must persist as the ratio 0.9");
   assert.equal(posts[0].body.config.retainRatio, 0.16, "an untouched ratio must keep its stored value");
 });
 

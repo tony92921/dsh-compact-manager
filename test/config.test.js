@@ -66,11 +66,10 @@ test("the merged defaults keep both halves' previous behaviour", () => {
   assert.equal(config.confirmFold, true);
   assert.equal(config.replaceDefault, false);
   assert.equal(config.engine, "auto");
-  // trigger: override on, but the three values reproduce compaction-basic's own
-  // defaults exactly — an untouched install must behave identically.
+  // trigger: override on; trigger ratios track compaction-basic 0.4.0-rc.1.
   assert.equal(config.thresholdOverride, true);
-  assert.equal(config.thresholdRatio, 0.8);
-  assert.equal(config.headroomTokens, 65536);
+  assert.equal(config.thresholdRatio, 0.9);
+  assert.equal(config.headroomTokens, 32768);
   assert.equal(config.retainRatio, 0.16);
 });
 

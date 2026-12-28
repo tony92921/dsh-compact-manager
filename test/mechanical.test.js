@@ -17,6 +17,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { Controller } from "../lib/controller.js";
+import { compactSurfaceRegion } from "../lib/compact-core.js";
 import { hookStats, noteFold, noteModel, noteModelFailure, noteModelTarget, resetFoldStats } from "../lib/ledger/hook.js";
 import { DEFAULTS, settingsSchema } from "../lib/config.js";
 
@@ -308,6 +309,49 @@ test("the fold leaves the surface untouched when it cannot shrink", async () => 
   assert.equal(session.surface.nodes.length, before, "a refused fold must not touch the surface");
   assert.equal(session.log.filter((event) => event.type === "compaction/start").length, 0,
     "a refused fold must not leave a marker behind");
+});
+
+
+test("official summarize input carries a finite inputTokens for DSH 0.4", async () => {
+  // DSH 0.4 compaction-basic fits maxTokens from input.inputTokens. The old
+  // vendored prepareCompaction omitted it, so official first summarization
+  // produced maxTokens: NaN and append('compaction/summary') failed the JSON
+  // snapshot check. The summarize callback here mirrors that calculation.
+  const messages = [bigMessage(1), bigMessage(2), bigMessage(3), bigMessage(4)];
+  const session = makeSession(messages);
+  const meter = makeMeter();
+  const agent = makeAgent(session, meter);
+  const nodes = session.surface.nodes;
+  let captured;
+  const result = await compactSurfaceRegion({
+    meter,
+    summarize: async (input) => {
+      captured = input;
+      assert.equal(typeof input.inputTokens, "number");
+      assert.ok(Number.isFinite(input.inputTokens) && input.inputTokens > 0,
+        "inputTokens must be finite so DSH 0.4 can fit its output cap");
+      const maxTokens = Math.min(2048, Math.floor(131072 - input.inputTokens - Math.min(32768, (131072 - input.inputTokens) / 4)));
+      return {
+        summary: [{ type: "text", text: "short official summary" }],
+        rawOutput: [{ type: "text", text: "short official summary" }],
+        llmStreamCall: true,
+        provider: "p",
+        model: "m",
+        maxTokens
+      };
+    },
+    recover: () => false
+  }, session, nodes[1], nodes[nodes.length - 1], agent, {
+    owner: null,
+    stability: "selected-span",
+    flush: async () => {}
+  }, new AbortController().signal);
+  assert.ok(result, "the compaction must commit");
+  assert.ok(captured && Number.isFinite(captured.inputTokens));
+  const summaryEvent = session.log.find((event) => event.type === "compaction/summary");
+  assert.ok(summaryEvent, "compaction/summary must be appended");
+  assert.ok(Number.isFinite(summaryEvent.data.maxTokens), "summary maxTokens must be finite");
+  assert.doesNotThrow(() => JSON.stringify(summaryEvent.data), "summary event must be JSON serializable");
 });
 
 test("the model path is not reachable while nothing is configured", () => {

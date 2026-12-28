@@ -112,7 +112,7 @@ patchPrimitive(/function WaitingCopy\(\{ stage \}\)/, "function WaitingCopy({ ph
 patchPrimitive(/^\s*const phrases = COPY\[stage\];\n/m, "\n");
 
 const webMessages = Object.fromEntries(["en", "zh"].map((locale) => [
-  locale, JSON.parse(read(join(root, "locale", `web.${locale}.json`)))
+  locale, JSON.parse(read(join(root, "lib/locale-web", `${locale}.json`)))
 ]));
 const locale = read(join(root, "lib/locale.js")).replace(/^export /gm, "");
 const clientLocale = read(join(here, "client-locale.js"));

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { formatMessage, resolveLocale } from "../lib/locale.js";
 import { nativeMessages } from "../lib/native-messages.js";
 
@@ -20,7 +20,7 @@ test("locale resolution follows explicit Harness language, then hints, then Chin
 const placeholders = (template) => [...new Set(template.match(/\{\w+\}/g) ?? [])].sort();
 
 for (const [name, en, zh] of [
-  ["Web", json("../locale/web.en.json"), json("../locale/web.zh.json")],
+  ["Web", json("../lib/locale-web/en.json"), json("../lib/locale-web/zh.json")],
   ["Native", nativeMessages.en, nativeMessages.zh]
 ]) {
   test(`${name} catalogs have identical keys and interpolation parameters`, () => {
@@ -39,7 +39,16 @@ test("interpolation does not reinterpret text supplied by providers or model nam
 test("bundle metadata titles match the localized settings heading", () => {
   for (const locale of ["en", "zh"]) {
     const { meta } = json(`../locale/${locale}.json`);
-    assert.equal(meta.title, json(`../locale/web.${locale}.json`).title);
+    assert.equal(meta.title, json(`../lib/locale-web/${locale}.json`).title);
     assert.ok(meta.description.length > 0);
+  }
+});
+
+test("locale/ contains only language-id filenames accepted by DSH metadata", () => {
+  // DSH treats every JSON in locale/ as a language pack and rejects names like
+  // web.en.json. Web copy belongs in lib/locale-web/ instead.
+  for (const entry of readdirSync(new URL("../locale/", import.meta.url))) {
+    if (!entry.endsWith(".json")) continue;
+    assert.match(entry.slice(0, -5), /^[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*$/u, entry);
   }
 });

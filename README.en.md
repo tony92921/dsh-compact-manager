@@ -49,6 +49,6 @@ npm test
 npm run probe
 ```
 
-Edit Web copy in `locale/web.en.json` and `locale/web.zh.json`, keeping keys and named placeholders aligned. The build inlines these catalogs into `lib/client.js`; do not edit the generated bundle by hand. Bundle titles and descriptions live in `locale/en.json` and `locale/zh.json`.
+Edit Web copy in `lib/locale-web/en.json` and `lib/locale-web/zh.json`, keeping keys and named placeholders aligned. The build inlines these catalogs into `lib/client.js`; do not edit the generated bundle by hand. Plugin metadata titles and descriptions live in `locale/en.json` and `locale/zh.json` (DSH requires every file in `locale/` to be named after a language id).
 
 MIT. See [NOTICE](NOTICE) for bundled code and artwork attribution.

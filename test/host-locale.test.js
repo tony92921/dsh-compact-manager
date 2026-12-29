@@ -229,3 +229,36 @@ for (const action of ["mechanical", "configured"]) {
     if (action === "mechanical") assert.match(done.json.job.message, /Folded/);
   });
 }
+
+test("settings save tolerates an unchanged model that no longer resolves", async (t) => {
+  const host = makeHost(t, {
+    initial: {
+      provider: "removed-provider", model: "removed-model",
+      fallbackProvider: "gone", fallbackModel: "gone-model"
+    },
+    llmOverrides: {
+      resolveModelInfo() { throw new Error("pi-ai provider has no configured model"); }
+    }
+  });
+  const base = {
+    ...DEFAULTS,
+    provider: "removed-provider", model: "removed-model",
+    fallbackProvider: "gone", fallbackModel: "gone-model",
+    officialExtraPrompt: "官方补充", rescueExtraPrompt: "救援补充"
+  };
+  const saved = await host.http("", { method: "POST", body: { action: "settings", config: base } });
+  assert.equal(saved.status, 200, saved.json.error);
+  assert.equal(saved.json.config.officialExtraPrompt, "官方补充");
+  assert.equal(saved.json.config.rescueExtraPrompt, "救援补充");
+  assert.equal(host.patches.length, 1);
+  assert.equal(host.patches[0].officialExtraPrompt, "官方补充");
+
+  // A newly chosen model that cannot resolve is still rejected.
+  const changed = await host.http("", {
+    method: "POST",
+    body: { action: "settings", config: { ...base, provider: "other", model: "other-model" } }
+  });
+  assert.equal(changed.status, 400);
+  assert.match(changed.json.error, /no configured model/);
+  assert.equal(host.patches.length, 1, "the rejected write must not be stored");
+});

@@ -858,6 +858,36 @@ function SettingsPanel() {
     );
   };
 
+  // One unified prompt box: the fixed part is the read-only base prompt (plain
+  // text, not a form field, so it cannot be edited) and the editable textarea
+  // holds that path's own supplementary prompt. The order mirrors what is sent:
+  // on the built-in path the extra text precedes DSH's instruction ("以下"), on
+  // the rescue path it follows SUMMARY_PROMPT ("以上").
+  const promptBox = (titleKey, labelKey, prompt, lead, field, placeholderKey, rows, editableFirst) => {
+    const fixed = h("div", {
+      className: "dsh-ledger-prompt-fixed",
+      role: "note",
+      "aria-readonly": "true",
+      "aria-label": t(titleKey)
+    },
+      h("span", { className: "dsh-ledger-prompt-badge" }, t(titleKey)),
+      h("pre", { className: "dsh-ledger-prompt-official" }, prompt)
+    );
+    const editable = h("div", { className: "dsh-ledger-prompt-edit" },
+      h("span", { className: "dsh-ledger-prompt-badge" }, t(labelKey)),
+      h("p", { className: "dsh-ledger-prompt-lead" }, lead),
+      h("textarea", {
+        className: "dsh-ledger-prompt-input",
+        rows,
+        "aria-label": t(labelKey),
+        value: config?.[field] ?? "",
+        placeholder: t(placeholderKey),
+        onChange: (event) => patch({ [field]: event.target.value })
+      })
+    );
+    return h("div", { className: "dsh-ledger-prompt-box" }, editableFirst ? editable : fixed, editableFirst ? fixed : editable);
+  };
+
   const modelPane = h("div", { className: "dsh-ledger-tabpane" },
     // The engine choice moved to the trigger tab, where it decides whether the
     // threshold numbers are consulted at all. The old "启用自动压缩辅助" switch is
@@ -952,6 +982,30 @@ function SettingsPanel() {
             fallbackEfforts.map((effort) => h("option", { key: effort.id, value: effort.id }, effort.name))
           ))
       : null,
+
+    // --- supplementary prompt ------------------------------------------------
+    // The built-in and rescue paths have separate supplementary prompts. The
+    // built-in box puts the editable extra text above the fixed prompt (it is
+    // sent before the instruction), the rescue box keeps the fixed prompt above.
+    h("div", { className: "dsh-ledger-prompt" },
+      h("div", { className: "dsh-ledger-prompt-head" },
+        h(SettingIcon, { name: "list", size: 13 }),
+        h("span", { className: "dsh-ledger-prompt-title" }, t("extraPromptTitle"))
+      ),
+      h("p", { className: "dsh-ledger-muted" }, t("extraPromptHint")),
+      promptBox(
+        "officialPromptTitle", "officialExtraPromptLabel",
+        state?.prompts?.official ?? "",
+        state?.prompts?.extraLeadBefore ?? "在以下要求基础上，额外要求：\n",
+        "officialExtraPrompt", "officialExtraPromptPlaceholder", 4, true
+      ),
+      promptBox(
+        "rescuePromptTitle", "rescueExtraPromptLabel",
+        state?.prompts?.rescue ?? "",
+        state?.prompts?.extraLead ?? "在以上要求基础上，额外要求：\n",
+        "rescueExtraPrompt", "rescueExtraPromptPlaceholder", 5, false
+      )
+    ),
 
     // --- live probe --------------------------------------------------------
     // Resolving a model and listing its reasoning levels proves only that the

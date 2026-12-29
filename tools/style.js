@@ -136,6 +136,22 @@ export const LEDGER_CSS = [
   ".dsh-ledger-probe-detail{color:var(--dsw-alias-label-tertiary);font-size:11px;line-height:16px;word-break:break-word}",
   ".dsh-ledger-probe-preview{color:var(--dsw-alias-label-caption);font-size:10.5px;line-height:15px;white-space:pre-wrap;max-height:44px;overflow:hidden;border-left:2px solid color-mix(in srgb,var(--dsw-alias-label-caption) 30%,transparent);padding-left:6px;margin-top:1px}",
 
+  // --- supplementary prompt -------------------------------------------------
+  ".dsh-ledger-prompt{border:.5px solid var(--dsw-alias-border-l2);border-radius:8px;padding:8px 10px 9px;margin:10px 0 2px;display:flex;flex-direction:column;gap:6px;background:color-mix(in srgb,var(--dsw-alias-bg-layer-3) 45%,transparent)}",
+  ".dsh-ledger-prompt-head{align-items:center;gap:6px;display:flex}",
+  ".dsh-ledger-prompt-title{color:var(--dsw-alias-label-secondary);font-size:12px;font-weight:600}",
+  ".dsh-ledger-prompt-box{box-sizing:border-box;display:flex;flex-direction:column;border:.5px solid var(--dsw-alias-border-l4);border-radius:7px;background:var(--dsw-alias-bg-layer-3);overflow:hidden}",
+  ".dsh-ledger-prompt-box:focus-within{border-color:var(--dsw-alias-brand-primary)}",
+  ".dsh-ledger-prompt-fixed{display:flex;flex-direction:column;gap:3px;padding:6px 8px;background:color-mix(in srgb,var(--dsw-alias-label-secondary) 6%,transparent);user-select:text;cursor:default}",
+  ".dsh-ledger-prompt-edit{display:flex;flex-direction:column;gap:3px;padding:6px 8px 0;background:var(--dsw-alias-bg-layer-3)}",
+  ".dsh-ledger-prompt-edit+.dsh-ledger-prompt-fixed{border-top:.5px solid var(--dsw-alias-border-l2)}",
+  ".dsh-ledger-prompt-fixed+.dsh-ledger-prompt-edit{border-top:.5px solid var(--dsw-alias-border-l2)}",
+  ".dsh-ledger-prompt-badge{color:var(--dsw-alias-label-caption);font-size:10.5px;font-weight:600}",
+  ".dsh-ledger-prompt-official{margin:0;white-space:pre-wrap;word-break:break-word;color:var(--dsw-alias-label-secondary);font:inherit;font-size:11.5px;line-height:16px;max-height:220px;overflow:auto}",
+  ".dsh-ledger-prompt-lead{margin:0;padding:0;color:var(--dsw-alias-label-tertiary);font-size:11.5px;line-height:16px;white-space:pre-wrap}",
+  ".dsh-ledger-prompt-input{box-sizing:border-box;width:100%;min-height:72px;resize:vertical;border:none;border-radius:0;background:transparent;color:var(--dsw-alias-label-primary);font:inherit;font-size:12.5px;line-height:18px;padding:2px 0 6px;margin:0}",
+  ".dsh-ledger-prompt-input:focus-visible{outline:none}",
+
   // --- diagnostics ----------------------------------------------------------
   ".dsh-ledger-diag-head{align-items:center;gap:8px;display:flex;padding:6px 0 2px}",
   ".dsh-ledger-diag-groups{display:flex;flex-direction:column;gap:10px;margin:2px 0}",

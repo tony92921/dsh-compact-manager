@@ -441,6 +441,8 @@ test("the canonical envelope rehydrates in the real schemastery", async (t) => {
     fallbackModel: schemaLib.string().default(""),
     fallbackReasoningEffort: schemaLib.string().default(""),
     rescueAfterFailures: schemaLib.number().step(1).min(1).max(5).default(2),
+    officialExtraPrompt: schemaLib.string().default(""),
+    rescueExtraPrompt: schemaLib.string().default(""),
     thresholdOverride: schemaLib.boolean().default(true),
     thresholdRatio: schemaLib.number().min(0.1).max(0.95).default(0.9),
     headroomTokens: schemaLib.number().step(1024).min(0).max(400000).default(32768),

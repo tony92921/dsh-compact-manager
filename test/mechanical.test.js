@@ -563,3 +563,22 @@ test("a later successful run clears the previous fallback flag", () => {
   assert.equal(stats.lastModelFellBack, false, "the flag describes the run it belongs to, not history");
   assert.equal(stats.lastModelFailedId, "");
 });
+
+test("the rescue path receives only its own supplementary prompt", async () => {
+  resetFoldStats();
+  const { controller, agent } = makeController({
+    provider: "p", model: "m", engine: "saviour", mode: "direct",
+    officialExtraPrompt: "官方补充", rescueExtraPrompt: "救援补充"
+  });
+  let captured;
+  controller.compressFn = async (ctx, input, owner, options) => {
+    captured = options;
+    return { summary: [{ type: "text", text: "short summary" }], provider: "p", model: "m" };
+  };
+  const binding = controller.binding(agent, "zh");
+  await controller.rescue(agent, binding, { provider: "p", model: "m" }, new AbortController().signal, true, undefined, undefined, undefined, "manual", "zh");
+  assert.ok(captured, "the rescue model path must have been reached");
+  assert.equal(captured.extraPrompt, "救援补充", "the rescue leg must not receive the built-in path's supplementary prompt");
+  assert.equal(captured.target.provider, "p");
+  assert.equal(captured.target.model, "m");
+});

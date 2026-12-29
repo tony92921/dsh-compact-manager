@@ -27,11 +27,13 @@ This choice controls the plugin interface and new status messages, not the langu
 | Tab | What it controls |
 | --- | --- |
 | Auto compaction | Engine, trigger ratio, reserved headroom, and how much recent history to keep; includes a preview for the current model. |
-| Model | Rescue or direct mode, fallback models, reasoning levels, and connection tests. Tests send real compaction requests. The smallest size is a quick connectivity check; larger sizes can consume substantial tokens. |
+| Model | Rescue or direct mode, fallback models, reasoning levels, supplementary prompt, and connection tests. Tests send real compaction requests. The smallest size is a quick connectivity check; larger sizes can consume substantial tokens. |
 | Mechanical | Trimming large unsent tool results, optional PNG excerpts for image-capable models, and manual fold confirmation. |
 | Status | Counts, estimated token savings, and recent runs for model and mechanical compaction. |
 
 Settings save automatically. A failed save is shown in the panel.
+
+**Supplementary prompt.** In the Model tab, the built-in path and the rescue path each have their own box, ordered like the actual request. On the built-in path the editable supplementary textarea is above the fixed read-only DSH `COMPACTION_INSTRUCTION`; non-empty text is sent as a trailing user message in front of DSH's instruction with the Chinese lead-in “On top of the requirements below, additionally:”, because DSH always appends its own instruction last. On the rescue path the fixed read-only `SUMMARY_PROMPT` is above the editable textarea; non-empty text is appended to the system prompt after it with “On top of the requirements above, additionally:”. The replayed conversation prefix stays byte-identical, so KV-cache reuse is preserved. The two fields are independent (`officialExtraPrompt` and `rescueExtraPrompt`); leaving one empty sends nothing extra on that path, and each is capped at 4000 characters. The read-only built-in prompt is read once at plugin startup from the installed DSH (`COMPACTION_INSTRUCTION` in `dsh-compaction-basic`), falling back to the bundled DSH 0.4 snapshot. Both supplementary prompts are stored in the plugin config of the current profile and survive a DSH restart.
 
 ### Commands
 

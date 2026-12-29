@@ -164,5 +164,13 @@
   "diagResetFailed": "清除失败",
   "diagLastError": "最近错误：{detail}",
   "diagCommands": "命令：/compact-manager ledger|saviour|auto → 立即用该引擎压缩一次；/compact-manager status → 打印当前生效的触发点。（mechanical 可作为 ledger 的别名）",
-  "diagModelFallback": "模型 1（{provider}/{model}）失败，已用备用模型"
+  "diagModelFallback": "模型 1（{provider}/{model}）失败，已用备用模型",
+  "extraPromptTitle": "补充提示词",
+  "extraPromptHint": "支持为官方路径和救援路径补充压缩提示词。官方路径：补充到官方提示词之前；救援路径：补充到默认内容之后。固定部分不可修改，留空则该路径不发送任何附加内容。",
+  "officialExtraPromptLabel": "官方路径补充提示词",
+  "rescueExtraPromptLabel": "救援路径补充提示词",
+  "officialExtraPromptPlaceholder": "官方路径补充要求（留空不追加），例如：用中文写 checkpoint",
+  "rescueExtraPromptPlaceholder": "救援路径补充要求（留空不追加），例如：保留报错原文与文件路径",
+  "officialPromptTitle": "官方压缩提示词（不可修改）",
+  "rescuePromptTitle": "救援压缩提示词（不可修改）"
 }

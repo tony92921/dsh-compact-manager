@@ -76,6 +76,8 @@ const STATE = {
     provider: "p",
     model: "m",
     reasoningEffort: "low",
+    officialExtraPrompt: "",
+    rescueExtraPrompt: "",
     thresholdOverride: true,
     thresholdRatio: 0.9,
     headroomTokens: 32768,
@@ -91,6 +93,12 @@ const STATE = {
   },
   available: true,
   engine: "saviour",
+  prompts: {
+    official: "OFFICIAL BASE PROMPT",
+    rescue: "RESCUE BASE PROMPT",
+    extraLead: "在以上要求基础上，额外要求：\n",
+    extraLeadBefore: "在以下要求基础上，额外要求：\n"
+  },
   job: { phase: "idle", message: "", failures: 0 }
 };
 
@@ -657,6 +665,72 @@ test("every model picker row carries its own selection control", async () => {
     .map((input) => input.props?.placeholder)
     .filter(Boolean);
   assert.deepEqual(inputs, [], "the model tab must not carry free-text inputs for model selection");
+});
+
+test("the model tab gives the built-in and rescue paths separate supplementary prompt boxes", async () => {
+  const panel = await mountLoaded({ settlePreview: true });
+  panel.openTab("模型");
+  const areas = findAll(panel.tree, "textarea");
+  assert.equal(areas.length, 2, "one editable box per path");
+  assert.ok(areas.every((area) => area.props.readOnly !== true), "both supplementary textareas are editable");
+
+  const boxes = findAll(panel.tree, "div").filter((node) => node.props?.className === "dsh-ledger-prompt-box");
+  assert.equal(boxes.length, 2, "one box for the built-in path, one for the rescue path");
+  const officialBox = boxes.find((box) => textOf(box).includes("OFFICIAL BASE PROMPT"));
+  const rescueBox = boxes.find((box) => textOf(box).includes("RESCUE BASE PROMPT"));
+  assert.ok(officialBox, "the official prompt must render inside its own box");
+  assert.ok(rescueBox, "the rescue prompt must render inside its own box");
+  assert.match(textOf(officialBox), /在以下要求基础上，额外要求：/);
+  assert.match(textOf(rescueBox), /在以上要求基础上，额外要求：/);
+  const orderOf = (root) => {
+    const out = [];
+    const walk = (node) => {
+      if (!node || typeof node !== "object") return;
+      if (Array.isArray(node)) { node.forEach(walk); return; }
+      if (["pre", "textarea", "p"].includes(node.type)) out.push(node.type);
+      if (Array.isArray(node.children)) node.children.forEach(walk);
+    };
+    walk(root);
+    return out;
+  };
+  assert.deepEqual(orderOf(officialBox), ["p", "textarea", "pre"],
+    "built-in box: supplementary text above the fixed official prompt");
+  assert.deepEqual(orderOf(rescueBox), ["pre", "p", "textarea"],
+    "rescue box: fixed rescue prompt above the supplementary text");
+  for (const box of [officialBox, rescueBox]) {
+    const fixed = findAll(box, "div").find((node) => node.props?.className === "dsh-ledger-prompt-fixed");
+    assert.ok(fixed, "the fixed base prompt part must be inside the box");
+    assert.equal(fixed.props["aria-readonly"], "true");
+    assert.equal(findAll(box, "pre").length, 1, "the base prompt is read-only text, not a form field");
+    assert.equal(findAll(box, "textarea").length, 1, "each box has its own editable textarea");
+  }
+  assert.match(panel.text, /官方压缩提示词（不可修改）/);
+  assert.match(panel.text, /救援压缩提示词（不可修改）/);
+  const officialInput = findAll(officialBox, "textarea")[0];
+  const rescueInput = findAll(rescueBox, "textarea")[0];
+  assert.equal(officialInput.props["aria-label"], "官方路径补充提示词");
+  assert.equal(rescueInput.props["aria-label"], "救援路径补充提示词");
+  assert.equal(officialInput.props.value, "");
+  assert.equal(rescueInput.props.value, "");
+
+  requests.length = 0;
+  officialInput.props.onChange({ target: { value: "官方补充" } });
+  panel.settle();
+  let after = findAll(panel.tree, "textarea");
+  assert.equal(after.find((a) => a.props["aria-label"] === "官方路径补充提示词").props.value, "官方补充");
+  assert.equal(after.find((a) => a.props["aria-label"] === "救援路径补充提示词").props.value, "",
+    "editing the built-in path must not touch the rescue field");
+  after.find((a) => a.props["aria-label"] === "救援路径补充提示词").props.onChange({ target: { value: "救援补充" } });
+  panel.settle();
+  after = findAll(panel.tree, "textarea");
+  assert.equal(after.find((a) => a.props["aria-label"] === "官方路径补充提示词").props.value, "官方补充");
+  assert.equal(after.find((a) => a.props["aria-label"] === "救援路径补充提示词").props.value, "救援补充");
+  await settleSave(panel);
+  const posts = settingsPosts();
+  assert.equal(posts.length, 1);
+  assert.equal(posts[posts.length - 1].body.config.officialExtraPrompt, "官方补充");
+  assert.equal(posts[posts.length - 1].body.config.rescueExtraPrompt, "救援补充");
+  assert.equal(posts[posts.length - 1].body.config.enabled, true);
 });
 
 test("the fallback picker states that leaving it empty disables the fallback", async () => {

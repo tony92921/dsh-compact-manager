@@ -164,5 +164,13 @@
   "diagResetFailed": "Couldn’t clear records",
   "diagLastError": "Last error: {detail}",
   "diagCommands": "Commands: /compact-manager ledger|saviour|auto runs the selected engine once now. /compact-manager status prints the current threshold. mechanical is an alias for ledger.",
-  "diagModelFallback": "Model 1 ({provider}/{model}) failed; used the backup model"
+  "diagModelFallback": "Model 1 ({provider}/{model}) failed; used the backup model",
+  "extraPromptTitle": "Supplementary prompt",
+  "extraPromptHint": "Add supplementary compaction prompts for the built-in and rescue paths. Built-in path: added before the built-in prompt. Rescue path: added after the default content. The fixed parts cannot be edited; leaving a path empty sends nothing extra on that path.",
+  "officialExtraPromptLabel": "Built-in path supplementary prompt",
+  "rescueExtraPromptLabel": "Rescue path supplementary prompt",
+  "officialExtraPromptPlaceholder": "Built-in path requirements (empty = none), e.g. Write the checkpoint in Chinese",
+  "rescueExtraPromptPlaceholder": "Rescue path requirements (empty = none), e.g. keep exact error messages and file paths",
+  "officialPromptTitle": "Built-in compaction prompt (read-only)",
+  "rescuePromptTitle": "Rescue compaction prompt (read-only)"
 }
